@@ -3,7 +3,7 @@
 PolyZip - A tool for creating polyglot files (FILE + ZIP)
 Based on the work of DavidBuchanan314 (https://github.com/DavidBuchanan314/tweetable-polyglot-png)
 Author: InfoSecREDD
-Version: 2.1.3
+Version: 2.1.4
 """
 
 import zlib
@@ -22,6 +22,7 @@ import datetime
 import base64
 import secrets
 import shutil
+import html
 
 ARGON2_AVAILABLE = False
 
@@ -70,54 +71,73 @@ def check_and_install_dependencies():
             
             print(f"[\033[36m*\033[0m] Setting up dedicated virtual environment...")
             print(f"[\033[36m+\033[0m] Creating virtual environment in {venv_dir}")
+            venv_created = False
             try:
                 subprocess.check_call([sys.executable, '-m', 'venv', venv_dir])
+                venv_created = True
             except Exception as e:
-                print(f"[\033[31m!\033[0m] Failed to create virtual environment: {e}")
-                sys.exit(1)
-            print(f"[\033[36m*\033[0m] Restarting script in virtual environment...")
+                # Some environments lack ensurepip; fall back to a venv that
+                # reuses system site-packages so cryptography remains importable.
+                print(f"[\033[33m!\033[0m] Standard venv creation failed ({e}), trying --without-pip --system-site-packages...")
+                try:
+                    if os.path.exists(venv_dir):
+                        shutil.rmtree(venv_dir)
+                    subprocess.check_call([
+                        sys.executable, '-m', 'venv',
+                        '--without-pip', '--system-site-packages', venv_dir
+                    ])
+                    venv_created = True
+                except Exception as e2:
+                    print(f"[\033[31m!\033[0m] Failed to create virtual environment: {e2}")
+                    print(f"[\033[33m!\033[0m] Continuing with current Python interpreter")
+            if venv_created:
+                print(f"[\033[36m*\033[0m] Restarting script in virtual environment...")
 
-        if not os.path.exists(venv_python):
-            print(f"[\033[31m!\033[0m] Virtual environment Python not found at {venv_python}")
-            sys.exit(1)
-        
-        try:
-            result = subprocess.run([venv_python, '--version'], 
-                                  capture_output=True, timeout=10)
-            if result.returncode != 0:
-                print(f"[\033[31m!\033[0m] Virtual environment Python is not functional")
+        if os.path.exists(venv_python):
+            try:
+                result = subprocess.run([venv_python, '--version'], 
+                                      capture_output=True, timeout=10)
+                if result.returncode != 0:
+                    print(f"[\033[31m!\033[0m] Virtual environment Python is not functional")
+                    sys.exit(1)
+            except Exception as e:
+                print(f"[\033[31m!\033[0m] Virtual environment Python test failed: {e}")
                 sys.exit(1)
-        except Exception as e:
-            print(f"[\033[31m!\033[0m] Virtual environment Python test failed: {e}")
-            sys.exit(1)
 
-        os.execl(venv_python, venv_python, *sys.argv)
+            os.execl(venv_python, venv_python, *sys.argv)
 
     required_packages = [
         {'package': 'python-magic', 'import_name': 'magic', 'optional': True},
         {'package': 'cryptography', 'import_name': 'cryptography', 'optional': False}
     ]
     
-    missing_packages = []
+    missing_required = []
+    missing_optional = []
     for package_info in required_packages:
         if importlib.util.find_spec(package_info['import_name']) is None:
-            missing_packages.append(package_info['package'])
+            if package_info.get('optional'):
+                missing_optional.append(package_info['package'])
+            else:
+                missing_required.append(package_info['package'])
     
-    if missing_packages:
-        print(f"[\033[36m*\033[0m] Installing missing packages: {', '.join(missing_packages)}")
+    if missing_optional:
+        print(f"[\033[33m!\033[0m] Optional packages not installed (continuing): {', '.join(missing_optional)}")
+
+    if missing_required:
+        print(f"[\033[36m*\033[0m] Installing missing packages: {', '.join(missing_required)}")
         try:
-            subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + missing_packages)
+            subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + missing_required)
             print(f"[\033[32m✓\033[0m] Dependencies installed successfully!")
         except Exception as e:
             print(f"[\033[33m!\033[0m] pip failed: {e}, trying pip3...")
             try:
-                subprocess.check_call([sys.executable, '-m', 'pip3', 'install'] + missing_packages)
+                subprocess.check_call([sys.executable, '-m', 'pip3', 'install'] + missing_required)
                 print(f"[\033[32m✓\033[0m] Dependencies installed successfully using pip3!")
             except Exception as e2:
                 print(f"[\033[31m!\033[0m] Failed to install dependencies with both pip and pip3: {e2}")
                 print(f"[\033[31m!\033[0m] Please install manually in the virtual environment:")
                 print(f"    source {venv_dir}/bin/activate  # or {venv_dir}\\Scripts\\activate on Windows")
-                print(f"    pip install {' '.join(missing_packages)}")
+                print(f"    pip install {' '.join(missing_required)}")
                 sys.exit(1)
     else:
         print(f"[\033[32m✓\033[0m] Using virtual environment")
@@ -209,7 +229,7 @@ def print_banner():
     colored_banner = colors['cyan'] + BANNER + colors['reset']
     print(colored_banner)
     
-    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.3{colors['reset']} | " + \
+    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.4{colors['reset']} | " + \
                    f"{colors['green']}[+]{colors['reset']} {colors['white']}Data Hidden in Plain Sight{colors['reset']}"
     print(version_info)
     print(f"{colors['green']}[+]{colors['reset']} {colors['white']}Use {colors['cyan']}detect{colors['reset']} to scan for hidden data")
@@ -342,7 +362,12 @@ def load_key_from_file(filename):
     """Load AES key from file"""
     try:
         with open(filename, 'rb') as f:
-            return base64.b64decode(f.read())
+            key = base64.b64decode(f.read())
+        if len(key) != 32:
+            raise ValueError(f"Key file '{filename}' must decode to 32 bytes (AES-256), got {len(key)}")
+        return key
+    except ValueError:
+        raise
     except Exception as e:
         raise ValueError(f"Could not load key from {filename}: {e}")
 
@@ -485,10 +510,13 @@ def format_chat_terminal(chat_data):
 
 def format_chat_html(chat_data):
     """Format chat data as HTML"""
-    html = f"""<!DOCTYPE html>
+    title = html.escape(str(chat_data['title']))
+    created = html.escape(str(chat_data['created']))
+    participants = html.escape(', '.join(chat_data['participants']))
+    doc = f"""<!DOCTYPE html>
 <html>
 <head>
-    <title>{chat_data['title']}</title>
+    <title>{title}</title>
     <style>
         body {{ font-family: Arial, sans-serif; margin: 20px; }}
         .header {{ background-color: #f0f0f0; padding: 10px; border-radius: 5px; }}
@@ -499,26 +527,28 @@ def format_chat_html(chat_data):
 </head>
 <body>
     <div class="header">
-        <h1>{chat_data['title']}</h1>
-        <p>Created: {chat_data['created']}</p>
-        <p>Participants: {', '.join(chat_data['participants'])}</p>
+        <h1>{title}</h1>
+        <p>Created: {created}</p>
+        <p>Participants: {participants}</p>
         <p>Messages: {len(chat_data['messages'])}</p>
     </div>
 """
     
     for msg in chat_data["messages"]:
         timestamp = datetime.datetime.fromisoformat(msg["timestamp"]).strftime("%Y-%m-%d %H:%M:%S")
-        html += f"""
+        sender = html.escape(str(msg['sender']))
+        message = html.escape(str(msg['message']))
+        doc += f"""
     <div class="message">
-        <div class="timestamp">{timestamp}</div>
-        <div class="sender">{msg['sender']}:</div>
-        <div>{msg['message']}</div>
+        <div class="timestamp">{html.escape(timestamp)}</div>
+        <div class="sender">{sender}:</div>
+        <div>{message}</div>
     </div>"""
     
-    html += """
+    doc += """
 </body>
 </html>"""
-    return html
+    return doc
 
 def extract_chat_from_image(image_path, encryption_key=None, password=None):
     """Extract chat data from image file with optional decryption"""
@@ -530,80 +560,7 @@ def extract_chat_from_image(image_path, encryption_key=None, password=None):
         temp_zip_path = temp_zip_file.name
     
     try:
-        with open(image_path, "rb") as f_in:
-            if input_type == "png":
-                png_header = f_in.read(len(PNG_MAGIC))
-                if png_header != PNG_MAGIC:
-                    raise ValueError(f"Not a valid PNG file: {image_path}")
-                
-                zip_data_start = None
-                while True:
-                    chunk_len_bytes = f_in.read(4)
-                    if not chunk_len_bytes or len(chunk_len_bytes) < 4:
-                        break
-                        
-                    chunk_len = int.from_bytes(chunk_len_bytes, "big")
-                    chunk_type = f_in.read(4)
-                    
-                    if not chunk_type or len(chunk_type) < 4:
-                        break
-                    
-                    if chunk_type == b"IEND":
-                        f_in.seek(chunk_len + 4, 1)
-                        zip_data_start = f_in.tell()
-                        break
-                    else:
-                        f_in.seek(chunk_len + 4, 1)
-                
-                if zip_data_start is None:
-                    raise ValueError(f"Could not find chat data in {image_path}")
-                
-                f_in.seek(zip_data_start)
-                zip_data = f_in.read()
-                
-            elif input_type == "jpeg":
-                jpeg_data = f_in.read()
-                eoi_pos = jpeg_data.rfind(b'\xFF\xD9')
-                if eoi_pos == -1:
-                    raise ValueError(f"Invalid JPEG file: {image_path}")
-                zip_data = jpeg_data[eoi_pos+2:]
-                
-            elif input_type == "gif":
-                gif_data = f_in.read()
-                trailer_pos = gif_data.rfind(b'\x3B')
-                if trailer_pos == -1:
-                    raise ValueError(f"Invalid GIF file: {image_path}")
-                zip_data = gif_data[trailer_pos+1:]
-                
-            elif input_type == "pdf":
-                pdf_data = f_in.read()
-                eof_pos = pdf_data.rfind(b'%%EOF')
-                if eof_pos == -1:
-                    raise ValueError(f"Invalid PDF file: {image_path}")
-                eol_pos = pdf_data.find(b'\n', eof_pos)
-                if eol_pos == -1:
-                    eol_pos = pdf_data.find(b'\r', eof_pos)
-                    if eol_pos == -1:
-                        eol_pos = len(pdf_data)
-                    else:
-                        eol_pos += 1
-                else:
-                    eol_pos += 1
-                zip_data = pdf_data[eol_pos:]
-                
-            else:
-                data = f_in.read()
-                zip_signatures = [b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08']
-                for sig in zip_signatures:
-                    sig_pos = data.find(sig)
-                    if sig_pos > 0:
-                        zip_data = data[sig_pos:]
-                        break
-                else:
-                    raise ValueError(f"Could not find chat data in {image_path}")
-        
-        with open(temp_zip_path, "wb") as f_out:
-            f_out.write(zip_data)
+        extract_embedded_zip_to_temp(image_path, temp_zip_path)
         with zipfile.ZipFile(temp_zip_path, 'r') as zipf:
             file_list = zipf.namelist()
             if 'metadata.json' in file_list and 'chat.enc' in file_list:
@@ -649,78 +606,39 @@ def extract_cover_from_chat_image(chat_image_path):
         raise ValueError(f"Unsupported image format: {chat_image_path}")
     
     with open(chat_image_path, "rb") as f_in:
-        if input_type == "png":
-            png_header = f_in.read(len(PNG_MAGIC))
-            if png_header != PNG_MAGIC:
-                raise ValueError(f"Not a valid PNG file: {chat_image_path}")
-            cover_data = bytearray(png_header)
-            
-            while True:
-                chunk_len_bytes = f_in.read(4)
-                if not chunk_len_bytes or len(chunk_len_bytes) < 4:
-                    break
-                    
-                chunk_len = int.from_bytes(chunk_len_bytes, "big")
-                chunk_type = f_in.read(4)
-                
-                if not chunk_type or len(chunk_type) < 4:
-                    break
-                
-                chunk_body = f_in.read(chunk_len)
-                if len(chunk_body) < chunk_len:
-                    break
-                    
-                chunk_csum_bytes = f_in.read(4)
-                if not chunk_csum_bytes or len(chunk_csum_bytes) < 4:
-                    break
-                
-                cover_data.extend(chunk_len_bytes)
-                cover_data.extend(chunk_type)
-                cover_data.extend(chunk_body)
-                cover_data.extend(chunk_csum_bytes)
-                if chunk_type == b"IEND":
-                    break
-            
-            return bytes(cover_data)
-            
-        elif input_type == "jpeg":
-            jpeg_data = f_in.read()
-            eoi_pos = jpeg_data.rfind(b'\xFF\xD9')
-            if eoi_pos == -1:
-                raise ValueError(f"Invalid JPEG file: {chat_image_path}")
-            return jpeg_data[:eoi_pos+2]
-            
-        elif input_type == "gif":
-            gif_data = f_in.read()
-            trailer_pos = gif_data.rfind(b'\x3B')
-            if trailer_pos == -1:
-                raise ValueError(f"Invalid GIF file: {chat_image_path}")
-            return gif_data[:trailer_pos+1]
-            
-        elif input_type == "pdf":
-            pdf_data = f_in.read()
-            eof_pos = pdf_data.rfind(b'%%EOF')
-            if eof_pos == -1:
-                raise ValueError(f"Invalid PDF file: {chat_image_path}")
-            eol_pos = pdf_data.find(b'\n', eof_pos)
-            if eol_pos == -1:
-                eol_pos = pdf_data.find(b'\r', eof_pos)
-                if eol_pos == -1:
-                    eol_pos = len(pdf_data)
-                else:
-                    eol_pos += 1
-            else:
-                eol_pos += 1
-            return pdf_data[:eol_pos]
-            
-        else:
-            data = f_in.read()
-            zip_signatures = [b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08']
-            for sig in zip_signatures:
-                sig_pos = data.find(sig)
-                if sig_pos > 0:
-                    return data[:sig_pos]
-            raise ValueError(f"Could not find original cover in {chat_image_path}")
+        data = f_in.read()
+
+    # Prefer ZIP local-header offset from the polyglot (exact cover size after fixup).
+    try:
+        zip_start = get_polyglot_zip_start(chat_image_path)
+        if 0 < zip_start < len(data):
+            return data[:zip_start]
+    except Exception:
+        pass
+
+    if input_type == "png":
+        if not data.startswith(PNG_MAGIC):
+            raise ValueError(f"Not a valid PNG file: {chat_image_path}")
+        cover_data = bytearray(PNG_MAGIC)
+        pos = len(PNG_MAGIC)
+        while pos + 8 <= len(data):
+            chunk_len = int.from_bytes(data[pos:pos+4], "big")
+            chunk_type = data[pos+4:pos+8]
+            chunk_end = pos + 8 + chunk_len + 4
+            if chunk_end > len(data):
+                break
+            cover_data.extend(data[pos:chunk_end])
+            pos = chunk_end
+            if chunk_type == b"IEND":
+                break
+        return bytes(cover_data)
+
+    # Last resort: first ZIP signature (may false-match inside cover payloads).
+    for sig in (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'):
+        sig_pos = data.find(sig)
+        if sig_pos > 0:
+            return data[:sig_pos]
+    raise ValueError(f"Could not find original cover in {chat_image_path}")
 
 def save_chat_to_image(cover_image, chat_data, output_image, encryption_key=None, salt=None):
     """Save chat data embedded in an image with optional encryption"""
@@ -874,22 +792,91 @@ command = sys.argv[1]
 print_banner()
 
 def fixup_zip(data, start_offset):
+    """Adjust ZIP central-directory offsets so the archive is valid when
+    prepended with ``start_offset`` bytes of cover-file data.
+
+    Walks central-directory records structurally (not via magic search) so
+    embedded file contents that happen to contain ``PK\\x01\\x02`` cannot
+    corrupt the fix-up.
+    """
     try:
         end_central_dir_offset = data.rindex(b"PK\x05\x06")
         cdent_count = int.from_bytes(data[end_central_dir_offset+10:end_central_dir_offset+10+2], "little")
         cd_range = slice(end_central_dir_offset+16, end_central_dir_offset+16+4)
         central_dir_start_offset = int.from_bytes(data[cd_range], "little")
         data[cd_range] = (central_dir_start_offset + start_offset).to_bytes(4, "little")
+
+        offset = central_dir_start_offset
         for _ in range(cdent_count):
-            central_dir_start_offset = data.index(b"PK\x01\x02", central_dir_start_offset)
-            off_range = slice(central_dir_start_offset+42, central_dir_start_offset+42+4)
+            if data[offset:offset+4] != b"PK\x01\x02":
+                raise ValueError(f"Invalid central directory signature at {offset}")
+            off_range = slice(offset+42, offset+42+4)
             off = int.from_bytes(data[off_range], "little")
             data[off_range] = (off + start_offset).to_bytes(4, "little")
-            central_dir_start_offset += 1
+            name_len = int.from_bytes(data[offset+28:offset+30], "little")
+            extra_len = int.from_bytes(data[offset+30:offset+32], "little")
+            comment_len = int.from_bytes(data[offset+32:offset+34], "little")
+            offset += 46 + name_len + extra_len + comment_len
         return True
     except Exception as e:
         print(f"Error fixing ZIP file: {e}")
         return False
+
+
+def get_polyglot_zip_start(path):
+    """Return the absolute file offset where the embedded ZIP local headers begin.
+
+    PolyZip always applies ``fixup_zip``, so the whole polyglot is a valid ZIP.
+    The first local-header offset is exactly the cover size.
+    """
+    with zipfile.ZipFile(path, 'r') as zipf:
+        infos = zipf.infolist()
+        if not infos:
+            # Empty archive: EOCD still present; treat CD offset as zip start.
+            with open(path, 'rb') as f:
+                data = f.read()
+            eocd = data.rindex(b"PK\x05\x06")
+            return int.from_bytes(data[eocd+16:eocd+20], "little")
+        return min(info.header_offset for info in infos)
+
+
+def extract_embedded_zip_to_temp(path, temp_zip_path):
+    """Materialize a standalone ZIP for the embedded archive.
+
+    Prefer opening the whole polyglot as a ZIP (correct with fixup_zip). Fall
+    back to locating a ZIP signature only if that fails. Never use ``rfind`` of
+    single-byte markers like GIF ``0x3B`` — those collide with payload bytes.
+    """
+    try:
+        # Whole-file polyglot ZIP (offsets already absolute via fixup_zip).
+        with zipfile.ZipFile(path, 'r') as src:
+            # Re-write a clean standalone zip by copying members; this avoids
+            # carrying absolute polyglot offsets into temp extraction paths.
+            with zipfile.ZipFile(temp_zip_path, 'w') as dst:
+                for info in src.infolist():
+                    dst.writestr(info, src.read(info.filename))
+            return True
+    except zipfile.BadZipFile:
+        pass
+
+    with open(path, 'rb') as f:
+        data = f.read()
+
+    for sig in (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'):
+        sig_pos = data.find(sig)
+        if sig_pos < 0:
+            continue
+        candidate = data[sig_pos:]
+        try:
+            with open(temp_zip_path, 'wb') as out:
+                out.write(candidate)
+            with zipfile.ZipFile(temp_zip_path, 'r') as zf:
+                zf.namelist()
+            return True
+        except zipfile.BadZipFile:
+            continue
+
+    raise ValueError(f"Could not find ZIP data in {path}")
 
 def detect_png_file(png_path):
     if not os.path.exists(png_path):
@@ -1008,7 +995,8 @@ def detect_file_type(data):
     
     is_text = True
     for i in range(min(32, len(data))):
-        if i < len(data) and data[i] < 9 or (data[i] > 13 and data[i] < 32):
+        byte = data[i]
+        if byte < 9 or (byte > 13 and byte < 32):
             is_text = False
             break
     
@@ -1291,6 +1279,7 @@ if command == "pack":
             sys.exit(1)
 
         try:
+            content_embedded = False
             if cover_type == "png":
                 png_header = cover_in.read(len(PNG_MAGIC))
                 if png_header != PNG_MAGIC:
@@ -1298,7 +1287,6 @@ if command == "pack":
                 
                 output_out.write(png_header)
                 
-                content_embedded = False
                 idat_count = 0
                 
                 while True:
@@ -1430,15 +1418,17 @@ if command == "pack":
                 
             elif cover_type == "bmp":
                 bmp_data = cover_in.read()
-                if len(bmp_data) >= 6:
-                    bmp_size = int.from_bytes(bmp_data[2:6], "little")
-                    zip_data = bmp_data[bmp_size:]
-                else:
+                if len(bmp_data) < 6:
                     raise ValueError(f"Invalid BMP file: {cover_file}, file too small")
+                bmp_size = int.from_bytes(bmp_data[2:6], "little")
+                if bmp_size < 14 or bmp_size > len(bmp_data):
+                    raise ValueError(f"Invalid BMP file: {cover_file}, declared size {bmp_size} is inconsistent")
+                # Truncate to declared size so extract/pack offsets stay aligned
+                # even if the input already had trailing junk.
+                cover_bytes = bmp_data[:bmp_size]
+                output_out.write(cover_bytes)
                 
-                output_out.write(bmp_data)
-                
-                start_offset = len(bmp_data)
+                start_offset = bmp_size
                 print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
                 
                 content_dat = bytearray(content_in.read())
@@ -1455,10 +1445,13 @@ if command == "pack":
                 riff_data = cover_in.read()
                 if len(riff_data) < 12:
                     raise ValueError(f"Invalid {cover_type.upper()} file: {cover_file}, file too small")
+                riff_size = int.from_bytes(riff_data[4:8], "little") + 8
+                if riff_size < 12 or riff_size > len(riff_data):
+                    raise ValueError(f"Invalid {cover_type.upper()} file: {cover_file}, declared RIFF size is inconsistent")
+                cover_bytes = riff_data[:riff_size]
+                output_out.write(cover_bytes)
                 
-                output_out.write(riff_data)
-                
-                start_offset = len(riff_data)
+                start_offset = riff_size
                 print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
                 
                 content_dat = bytearray(content_in.read())
@@ -1587,132 +1580,44 @@ elif command == "extract":
         temp_zip_path = temp_zip_file.name
     
     try:
-        with open(input_file, "rb") as f_in:
-            if input_type == "png":
-                png_header = f_in.read(len(PNG_MAGIC))
-                if png_header != PNG_MAGIC:
-                    raise ValueError(f"Not a valid PNG file: {input_file}")
-                
-                zip_data_start = None
-                
-                while True:
-                    chunk_len_bytes = f_in.read(4)
-                    if not chunk_len_bytes or len(chunk_len_bytes) < 4:
-                        break
-                        
-                    chunk_len = int.from_bytes(chunk_len_bytes, "big")
-                    chunk_type = f_in.read(4)
-                    
-                    if not chunk_type or len(chunk_type) < 4:
-                        break
-                    
-                    if chunk_type == b"IEND":
-                        f_in.seek(chunk_len + 4, 1)
-                        zip_data_start = f_in.tell()
-                        break
-                    else:
-                        f_in.seek(chunk_len + 4, 1)
-                
-                if zip_data_start is None:
-                    raise ValueError(f"Could not find ZIP data in {input_file}")
-                
-                f_in.seek(zip_data_start)
-                zip_data = f_in.read()
-                
-            elif input_type == "jpeg":
-                jpeg_data = f_in.read()
-                eoi_pos = jpeg_data.rfind(b'\xFF\xD9')
-                if eoi_pos == -1:
-                    raise ValueError(f"Invalid JPEG file: {input_file}, no EOI marker found")
-                zip_data = jpeg_data[eoi_pos+2:]
-                
-            elif input_type == "gif":
-                gif_data = f_in.read()
-                trailer_pos = gif_data.rfind(b'\x3B')
-                if trailer_pos == -1:
-                    raise ValueError(f"Invalid GIF file: {input_file}, no trailer marker found")
-                zip_data = gif_data[trailer_pos+1:]
-                
-            elif input_type == "pdf":
-                pdf_data = f_in.read()
-                eof_pos = pdf_data.rfind(b'%%EOF')
-                if eof_pos == -1:
-                    raise ValueError(f"Invalid PDF file: {input_file}, no EOF marker found")
-                eol_pos = pdf_data.find(b'\n', eof_pos)
-                if eol_pos == -1:
-                    eol_pos = pdf_data.find(b'\r', eof_pos)
-                    if eol_pos == -1:
-                        eol_pos = len(pdf_data)
-                    else:
-                        eol_pos += 1
-                else:
-                    eol_pos += 1
-                zip_data = pdf_data[eol_pos:]
-                
-            elif input_type == "bmp":
-                bmp_data = f_in.read()
-                if len(bmp_data) >= 6:
-                    bmp_size = int.from_bytes(bmp_data[2:6], "little")
-                    zip_data = bmp_data[bmp_size:]
-                else:
-                    raise ValueError(f"Invalid BMP file: {input_file}, file too small")
-                
-            elif input_type == "webp" or input_type == "wav":
-                riff_data = f_in.read()
-                if len(riff_data) >= 12:
-                    riff_size = int.from_bytes(riff_data[4:8], "little") + 8
-                    zip_data = riff_data[riff_size:]
-                else:
-                    raise ValueError(f"Invalid {input_type.upper()} file: {input_file}, file too small")
-                
-            elif input_type in ["tiff", "mp3", "flac", "ogg", "avi", "mkv", "webm", "flv", "ico", "cur", "icns", "mp4", "mov", "m4a", "exe", "dll", "elf", "msi", "ttf", "otf", "woff"]:
-                data = f_in.read()
-                zip_signatures = [b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08']
-                
-                for sig in zip_signatures:
-                    sig_pos = data.find(sig)
-                    if sig_pos > 0:
-                        zip_data = data[sig_pos:]
-                        break
-                else:
-                    raise ValueError(f"Could not find ZIP data in {input_file}")
-        
-        with open(temp_zip_path, "wb") as f_out:
-            f_out.write(zip_data)
-        
-        output_is_dir = os.path.isdir(output_path)
-        
-        if not output_is_dir:
+        extract_embedded_zip_to_temp(input_file, temp_zip_path)
+
+        if not os.path.isdir(output_path):
             os.makedirs(output_path, exist_ok=True)
-            output_is_dir = True
         
         try:
             with zipfile.ZipFile(temp_zip_path, 'r') as zipf:
                 file_list = zipf.namelist()
                 print(f"[\033[36m+\033[0m] Found {len(file_list)} files in ZIP data")
-                
-                is_encrypted = 'metadata.json' in file_list
-                files_to_decrypt = []
+
+                metadata = None
+                if 'metadata.json' in file_list:
+                    try:
+                        metadata = json.loads(zipf.read('metadata.json').decode('utf-8'))
+                    except Exception:
+                        metadata = None
+
+                is_encrypted = bool(metadata and metadata.get('encrypted', False))
                 
                 if is_encrypted:
-                    if not encryption_key:
+                    if not encryption_key and not password:
                         print(f"\033[31m[!] Error: Files are encrypted but no decryption key/password provided\033[0m")
                         sys.exit(1)
                     
-                    metadata_json = zipf.read('metadata.json').decode('utf-8')
-                    metadata = json.loads(metadata_json)
-                    
-                    if not metadata.get('encrypted', False):
-                        print(f"\033[31m[!] Error: Invalid encrypted file format\033[0m")
-                        sys.exit(1)
-                    
                     actual_key = encryption_key
-                    if password and 'salt' in metadata:
+                    if password:
+                        if 'salt' not in metadata:
+                            print(f"\033[31m[!] Error: Password-encrypted archive but no salt found in metadata\033[0m")
+                            sys.exit(1)
                         salt = base64.b64decode(metadata['salt'].encode())
                         actual_key = derive_key_from_password(password, salt)
+                    if not actual_key:
+                        print(f"\033[31m[!] Error: Could not derive a decryption key\033[0m")
+                        sys.exit(1)
                     
                     print(f"[\033[36m+\033[0m] Decrypting {len(metadata['files'])} encrypted files")
                     
+                    decrypted_count = 0
                     for file_info in metadata['files']:
                         encrypted_filename = file_info['encrypted']
                         original_filename = file_info['original']
@@ -1727,6 +1632,7 @@ elif command == "extract":
                         output_file_path = os.path.join(output_path, original_filename)
                         with open(output_file_path, 'wb') as f:
                             f.write(decrypted_data)
+                        decrypted_count += 1
                         
                         file_size = len(decrypted_data)
                         print(f"[\033[32m+\033[0m] Decrypted and extracted: \033[1m{original_filename}\033[0m ({file_size} bytes)")
@@ -1747,13 +1653,16 @@ elif command == "extract":
                                 except UnicodeDecodeError:
                                     pass
                     
-                    extracted_count = len(metadata['files'])
+                    if decrypted_count != len(metadata['files']):
+                        print(f"\n\033[31m[!] Error: Decrypted {decrypted_count}/{len(metadata['files'])} files — wrong key/password or corrupt data\033[0m")
+                        sys.exit(1)
+
                     print(f"\n[\033[32m✓\033[0m] \033[1mOperation successful\033[0m:")
-                    print(f"[\033[32m+\033[0m] Successfully decrypted and extracted {extracted_count} files to {output_path}")
+                    print(f"[\033[32m+\033[0m] Successfully decrypted and extracted {decrypted_count} files to {output_path}")
                     print(f"[\033[32m+\033[0m] Files were AES-256-GCM encrypted")
                     
                 else:
-                    if encryption_key:
+                    if encryption_key or password:
                         print("[\033[33m!\033[0m] Warning: Decryption key/password provided but files are not encrypted")
                     
                     for file_name in file_list:
@@ -1827,31 +1736,17 @@ elif command == "detect":
                         print(f"[\033[33m!\033[0m] Multiple IDAT chunks detected ({idat_count}), could indicate embedded data")
                         is_suspicious = True
                 
-                elif file_type == "jpeg":
-                    eoi_pos = content.rfind(b'\xFF\xD9')
-                    if eoi_pos > 0 and eoi_pos < len(content) - 2:
-                        trailing_bytes = len(content) - (eoi_pos + 2)
-                        print(f"[\033[33m!\033[0m] Found {trailing_bytes} bytes after JPEG EOI marker")
-                        is_suspicious = True
-                
-                elif file_type == "gif":
-                    trailer_pos = content.rfind(b'\x3B')
-                    if trailer_pos > 0 and trailer_pos < len(content) - 1:
-                        trailing_bytes = len(content) - (trailer_pos + 1)
-                        print(f"[\033[33m!\033[0m] Found {trailing_bytes} bytes after GIF trailer marker")
-                        is_suspicious = True
-                
-                elif file_type == "pdf":
-                    eof_pos = content.rfind(b'%%EOF')
-                    if eof_pos > 0:
-                        eol_pos = content.find(b'\n', eof_pos)
-                        if eol_pos == -1:
-                            eol_pos = content.find(b'\r', eof_pos)
-                        
-                        if eol_pos > 0 and eol_pos < len(content) - 1:
-                            trailing_bytes = len(content) - (eol_pos + 1)
-                            print(f"[\033[33m!\033[0m] Found {trailing_bytes} bytes after PDF EOF marker")
+                elif file_type in ("jpeg", "gif", "pdf", "png"):
+                    # Use polyglot ZIP start (fixup offsets) rather than rfind of
+                    # format trailers — GIF 0x3B / JPEG FFD9 collide with ZIP bytes.
+                    try:
+                        zip_start = get_polyglot_zip_start(file_path)
+                        if 0 < zip_start < len(content):
+                            trailing_bytes = len(content) - zip_start
+                            print(f"[\033[33m!\033[0m] Found {trailing_bytes} bytes of trailing ZIP payload after cover")
                             is_suspicious = True
+                    except Exception:
+                        pass
                 
                 elif file_type == "bmp":
                     if len(content) >= 6:
@@ -1893,42 +1788,35 @@ elif command == "detect":
                         temp_path = temp_file.name
                     
                     try:
-                        with open(temp_path, "wb") as temp:
-                            if file_type == "png":
-                                idat_pos = content.find(b'IDAT')
-                                if idat_pos > 0:
-                                    pos = idat_pos + 4
-                                    chunk_len = int.from_bytes(content[idat_pos-4:idat_pos], "big")
-                                    pos += chunk_len + 4
-                                    temp.write(content[pos:])
-                            elif file_type == "jpeg":
-                                temp.write(content[eoi_pos+2:])
-                            elif file_type == "gif":
-                                temp.write(content[trailer_pos+1:])
-                            elif file_type == "pdf":
-                                temp.write(content[eol_pos+1:])
-                            elif file_type == "bmp":
-                                bmp_size = int.from_bytes(content[2:6], "little")
-                                temp.write(content[bmp_size:])
-                            elif file_type == "webp" or file_type == "wav":
-                                riff_size = int.from_bytes(content[4:8], "little") + 8
-                                temp.write(content[riff_size:])
-                            elif file_type in ["tiff", "mp3", "flac", "avi", "ico", "cur", "mp4", "mov", "exe", "dll", "elf", "msi", "ttf", "otf", "woff", "tar", "iso", "cab", "unity", "dex", "class"]:
-                                for sig in zip_signatures:
-                                    sig_pos = content.find(sig)
-                                    if sig_pos > 0:
-                                        temp.write(content[sig_pos:])
-                                        break
-                        
+                        # Polyglots are valid ZIPs as a whole after fixup_zip.
+                        # Do not slice on GIF 0x3B / JPEG EOI via rfind — those
+                        # markers collide with embedded payload bytes.
+                        confirmed = False
                         try:
-                            with zipfile.ZipFile(temp_path, 'r') as zipf:
+                            with zipfile.ZipFile(file_path, 'r') as zipf:
                                 zip_files = zipf.namelist()
                                 if zip_files:
+                                    confirmed = True
                                     print(f"[\033[32m✓\033[0m] Confirmed! Contains a valid ZIP archive with {len(zip_files)} files:")
                                     for zf in zip_files:
                                         print(f"  [\033[32m>\033[0m] {zf}")
                         except zipfile.BadZipFile:
+                            pass
+
+                        if not confirmed:
+                            extract_embedded_zip_to_temp(file_path, temp_path)
+                            with zipfile.ZipFile(temp_path, 'r') as zipf:
+                                zip_files = zipf.namelist()
+                                if zip_files:
+                                    confirmed = True
+                                    print(f"[\033[32m✓\033[0m] Confirmed! Contains a valid ZIP archive with {len(zip_files)} files:")
+                                    for zf in zip_files:
+                                        print(f"  [\033[32m>\033[0m] {zf}")
+
+                        if not confirmed:
                             print("[\033[33m!\033[0m] File contains suspicious patterns but ZIP validation failed")
+                    except Exception:
+                        print("[\033[33m!\033[0m] File contains suspicious patterns but ZIP validation failed")
                     finally:
                         try:
                             os.unlink(temp_path)
