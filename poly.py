@@ -3,10 +3,9 @@
 PolyZip - A tool for creating polyglot files (FILE + ZIP)
 Based on the work of DavidBuchanan314 (https://github.com/DavidBuchanan314/tweetable-polyglot-png)
 Author: InfoSecREDD
-Version: 2.1.5
+Version: 2.1.6
 """
 
-import zlib
 import sys
 import os
 import glob
@@ -380,7 +379,7 @@ def print_banner():
     colored_banner = colors['cyan'] + BANNER + colors['reset']
     print(colored_banner)
     
-    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.5{colors['reset']} | " + \
+    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.6{colors['reset']} | " + \
                    f"{colors['green']}[+]{colors['reset']} {colors['white']}Data Hidden in Plain Sight{colors['reset']}"
     print(version_info)
     print(f"{colors['green']}[+]{colors['reset']} {colors['white']}Use {colors['cyan']}detect{colors['reset']} to scan for hidden data")
@@ -751,38 +750,18 @@ def extract_chat_from_image(image_path, encryption_key=None, password=None):
             pass
 
 def extract_cover_from_chat_image(chat_image_path):
-    """Extract original cover image from a chat image (before the embedded data)"""
+    """Extract original cover image from a chat image (ZIP payload removed)."""
     input_type = detect_cover_file_type(chat_image_path)
     if not input_type:
         raise ValueError(f"Unsupported image format: {chat_image_path}")
-    
-    with open(chat_image_path, "rb") as f_in:
-        data = f_in.read()
 
-    # Prefer ZIP local-header offset from the polyglot (exact cover size after fixup).
     try:
-        zip_start = get_polyglot_zip_start(chat_image_path)
-        if 0 < zip_start < len(data):
-            return data[:zip_start]
+        return extract_cover_bytes(chat_image_path)
     except Exception:
         pass
 
-    if input_type == "png":
-        if not data.startswith(PNG_MAGIC):
-            raise ValueError(f"Not a valid PNG file: {chat_image_path}")
-        cover_data = bytearray(PNG_MAGIC)
-        pos = len(PNG_MAGIC)
-        while pos + 8 <= len(data):
-            chunk_len = int.from_bytes(data[pos:pos+4], "big")
-            chunk_type = data[pos+4:pos+8]
-            chunk_end = pos + 8 + chunk_len + 4
-            if chunk_end > len(data):
-                break
-            cover_data.extend(data[pos:chunk_end])
-            pos = chunk_end
-            if chunk_type == b"IEND":
-                break
-        return bytes(cover_data)
+    with open(chat_image_path, "rb") as f_in:
+        data = f_in.read()
 
     # Last resort: first ZIP signature (may false-match inside cover payloads).
     for sig in (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'):
@@ -825,6 +804,8 @@ def save_chat_to_image(cover_image, chat_data, output_image, encryption_key=None
 
         try:
             if cover_type == "png":
+                # Essential PNG technique: inject ZIP immediately after the first
+                # IDAT (tweetable-polyglot-png style), skip later IDATs, keep IEND.
                 png_header = cover_in.read(len(PNG_MAGIC))
                 if png_header != PNG_MAGIC:
                     raise ValueError(f"Not a valid PNG file: {cover_image}")
@@ -853,21 +834,29 @@ def save_chat_to_image(cover_image, chat_data, output_image, encryption_key=None
                         break
                     
                     chunk_csum = int.from_bytes(chunk_csum_bytes, "big")
+
+                    if chunk_type == b"IDAT" and not content_embedded:
+                        output_out.write(chunk_len.to_bytes(4, "big"))
+                        output_out.write(chunk_type)
+                        output_out.write(chunk_body)
+                        output_out.write(chunk_csum.to_bytes(4, "big"))
+
+                        start_offset = output_out.tell()
+                        content_dat = bytearray(content_in.read())
+                        fixup_zip(content_dat, start_offset)
+                        output_out.write(content_dat)
+                        content_embedded = True
+                        continue
+
+                    if chunk_type == b"IDAT" and content_embedded:
+                        continue
                     
                     output_out.write(chunk_len.to_bytes(4, "big"))
                     output_out.write(chunk_type)
                     output_out.write(chunk_body)
                     output_out.write(chunk_csum.to_bytes(4, "big"))
                     
-                    if chunk_type == b"IEND" and not content_embedded:
-                        current_pos = output_out.tell()
-                        start_offset = current_pos
-                        
-                        content_dat = bytearray(content_in.read())
-                        fixup_zip(content_dat, start_offset)
-                        
-                        output_out.write(content_dat)
-                        content_embedded = True
+                    if chunk_type == b"IEND":
                         break
 
             elif cover_type == "jpeg":
@@ -978,7 +967,8 @@ def get_polyglot_zip_start(path):
     """Return the absolute file offset where the embedded ZIP local headers begin.
 
     PolyZip always applies ``fixup_zip``, so the whole polyglot is a valid ZIP.
-    The first local-header offset is exactly the cover size.
+    For trailing-data covers this equals the cover size; for PNG IDAT injection
+    it is the offset immediately after the first IDAT chunk.
     """
     with zipfile.ZipFile(path, 'r') as zipf:
         infos = zipf.infolist()
@@ -989,6 +979,28 @@ def get_polyglot_zip_start(path):
             eocd = data.rindex(b"PK\x05\x06")
             return int.from_bytes(data[eocd+16:eocd+20], "little")
         return min(info.header_offset for info in infos)
+
+
+def get_polyglot_zip_end(data):
+    """Return the offset just past the embedded ZIP EOCD (including comment)."""
+    eocd = data.rindex(b"PK\x05\x06")
+    comment_len = int.from_bytes(data[eocd+20:eocd+22], "little")
+    return eocd + 22 + comment_len
+
+
+def extract_cover_bytes(path):
+    """Rebuild the original cover by removing the embedded ZIP payload.
+
+    Handles both trailing-ZIP polyglots and PNG IDAT mid-file injection
+    (ZIP sits between the first IDAT and later chunks / IEND).
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    zip_start = get_polyglot_zip_start(path)
+    zip_end = get_polyglot_zip_end(data)
+    if not (0 <= zip_start <= zip_end <= len(data)):
+        raise ValueError(f"Could not locate embedded ZIP bounds in {path}")
+    return data[:zip_start] + data[zip_end:]
 
 
 def extract_embedded_zip_to_temp(path, temp_zip_path):
@@ -1502,6 +1514,10 @@ if command == "pack":
         try:
             content_embedded = False
             if cover_type == "png":
+                # Essential PNG technique: inject ZIP immediately after the first
+                # IDAT (based on DavidBuchanan314 / tweetable-polyglot-png), skip
+                # later IDAT chunks, then continue with the remaining PNG chunks
+                # including IEND so the file still displays as an image.
                 png_header = cover_in.read(len(PNG_MAGIC))
                 if png_header != PNG_MAGIC:
                     raise ValueError(f"Not a valid PNG file: {cover_file}")
@@ -1533,29 +1549,39 @@ if command == "pack":
                         break
                     
                     chunk_csum = int.from_bytes(chunk_csum_bytes, "big")
+
+                    if chunk_type == b"IDAT" and not content_embedded:
+                        idat_count += 1
+                        print(f"[\033[36m+\033[0m] Processing IDAT chunk for embedding ZIP data")
+
+                        output_out.write(chunk_len.to_bytes(4, "big"))
+                        output_out.write(chunk_type)
+                        output_out.write(chunk_body)
+                        output_out.write(chunk_csum.to_bytes(4, "big"))
+
+                        start_offset = output_out.tell()
+                        content_dat = bytearray(content_in.read())
+                        print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
+
+                        print("[\033[36m+\033[0m] Fixing up zip offsets for PNG/ZIP compatibility...")
+                        success = fixup_zip(content_dat, start_offset)
+                        if not success:
+                            print("\033[33m[!] Warning: ZIP fix-up may not have worked correctly\033[0m")
+
+                        output_out.write(content_dat)
+                        content_embedded = True
+                        continue
+
+                    if chunk_type == b"IDAT" and content_embedded:
+                        print(f"[\033[36m+\033[0m] Skipping redundant IDAT chunk after ZIP embedding")
+                        continue
                     
                     output_out.write(chunk_len.to_bytes(4, "big"))
                     output_out.write(chunk_type)
                     output_out.write(chunk_body)
                     output_out.write(chunk_csum.to_bytes(4, "big"))
                     
-                    if chunk_type == b"IDAT":
-                        idat_count += 1
-                    
-                    if chunk_type == b"IEND" and not content_embedded:
-                        current_pos = output_out.tell()
-                        start_offset = current_pos
-                        
-                        content_dat = bytearray(content_in.read())
-                        print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
-                        
-                        print("[\033[36m+\033[0m] Fixing up zip offsets for PNG/ZIP compatibility...")
-                        success = fixup_zip(content_dat, start_offset)
-                        if not success:
-                            print("\033[33m[!] Warning: ZIP fix-up may not have worked correctly\033[0m")
-                        
-                        output_out.write(content_dat)
-                        content_embedded = True
+                    if chunk_type == b"IEND":
                         break
 
             elif cover_type == "jpeg":
