@@ -3,10 +3,9 @@
 PolyZip - A tool for creating polyglot files (FILE + ZIP)
 Based on the work of DavidBuchanan314 (https://github.com/DavidBuchanan314/tweetable-polyglot-png)
 Author: InfoSecREDD
-Version: 2.1.4
+Version: 2.1.6
 """
 
-import zlib
 import sys
 import os
 import glob
@@ -207,11 +206,162 @@ ICNS_MAGIC = b"icns"
 MP4_MAGIC = b"ftyp"
 MZ_MAGIC = b"MZ"
 ELF_MAGIC = b"\x7fELF"
-MSI_MAGIC = b"\xd0\xcf\x11\xe0"
+OLE_MAGIC = b"\xd0\xcf\x11\xe0"  # MSI / DOC / XLS / PPT / MSG (CFB)
 TTF_MAGIC = b"\x00\x01\x00\x00"
 OTF_MAGIC = b"OTTO"
 WOFF_MAGIC = b"wOFF"
+WOFF2_MAGIC = b"wOF2"
+JP2_MAGIC = b"\x00\x00\x00\x0cjP  "
+JXL_MAGIC = b"\xff\x0a"
+JXL_MAGIC_ISO = b"\x00\x00\x00\x0cJXL "
+PSD_MAGIC = b"8BPS"
+DDS_MAGIC = b"DDS "
+EXR_MAGIC = b"\x76\x2f\x31\x01"
+SQLITE_MAGIC = b"SQLite format 3\x00"
+WASM_MAGIC = b"\x00asm"
+CLASS_MAGIC = b"\xca\xfe\xba\xbe"
+DEX_MAGIC = b"dex\n"
+CAB_MAGIC = b"MSCF"
+RPM_MAGIC = b"\xed\xab\xee\xdb"
+AR_MAGIC = b"!<arch>\n"
+ASF_MAGIC = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"
+MIDI_MAGIC = b"MThd"
+AIFF_MAGIC = b"FORM"
+AU_MAGIC = b".snd"
+SWF_MAGIC_FWS = b"FWS"
+SWF_MAGIC_CWS = b"CWS"
+SWF_MAGIC_ZWS = b"ZWS"
+GLB_MAGIC = b"glTF"
+BLEND_MAGIC = b"BLENDER"
+RTF_MAGIC = b"{\\rtf"
+PS_MAGIC = b"%!PS"
+EPS_BINARY_MAGIC = b"\xc5\xd0\xd3\xc6"
+MACHO_MAGIC_32 = b"\xfe\xed\xfa\xce"
+MACHO_MAGIC_64 = b"\xfe\xed\xfa\xcf"
+MACHO_MAGIC_32_LE = b"\xce\xfa\xed\xfe"
+MACHO_MAGIC_64_LE = b"\xcf\xfa\xed\xfe"
+MACHO_FAT_MAGIC = b"\xca\xfe\xba\xbe"  # also Java class — disambiguated in detector
 
+# ISO BMFF major brands → cover type
+FTYP_BRANDS = {
+    b"qt  ": "mov",
+    b"M4A ": "m4a",
+    b"M4B ": "m4a",
+    b"M4P ": "m4a",
+    b"M4V ": "m4v",
+    b"mp41": "mp4",
+    b"mp42": "mp4",
+    b"isom": "mp4",
+    b"iso2": "mp4",
+    b"avc1": "mp4",
+    b"dash": "mp4",
+    b"F4V ": "f4v",
+    b"f4v ": "f4v",
+    b"heic": "heic",
+    b"heix": "heic",
+    b"hevc": "heic",
+    b"mif1": "heif",
+    b"msf1": "heif",
+    b"heif": "heif",
+    b"avif": "avif",
+    b"avis": "avif",
+    b"3gp4": "3gp",
+    b"3gp5": "3gp",
+    b"3gp6": "3gp",
+    b"3gp7": "3gp",
+    b"3g2a": "3g2",
+    b"3g2b": "3g2",
+    b"3g2c": "3g2",
+}
+
+# OLE/CFB compound documents distinguished by extension
+OLE_EXT_TYPES = {
+    "msi": "msi",
+    "doc": "doc",
+    "xls": "xls",
+    "ppt": "ppt",
+    "msg": "msg",
+}
+
+# Ogg-family containers distinguished by extension
+OGG_EXT_TYPES = {
+    "ogg": "ogg",
+    "ogv": "ogv",
+    "oga": "oga",
+    "opus": "opus",
+    "ogx": "ogg",
+}
+
+# Cover types that pack by appending ZIP after the full cover bytes
+# Generic "append ZIP after entire cover" path. Formats with declared sizes
+# (PNG/JPEG/GIF/PDF/BMP/RIFF/AIFF) are handled in dedicated pack branches.
+APPEND_COVER_TYPES = frozenset({
+    "tiff", "mp3", "flac", "ogg", "oga", "ogv", "opus",
+    "mkv", "webm", "flv",
+    "ico", "cur", "icns",
+    "mp4", "mov", "m4a", "m4v", "3gp", "3g2", "f4v", "heic", "heif", "avif",
+    "exe", "dll", "elf", "macho",
+    "msi", "doc", "xls", "ppt", "msg",
+    "ttf", "otf", "woff", "woff2",
+    "jp2", "jxl", "psd", "dds", "exr",
+    "sqlite", "wasm", "class", "dex",
+    "cab", "rpm", "deb", "ar",
+    "asf", "wma", "wmv",
+    "mid", "au", "swf",
+    "glb", "blend", "rtf", "ps", "eps",
+})
+
+# Human-facing list (also used in error/usage strings)
+SUPPORTED_COVER_TYPES = (
+    "png", "jpeg", "gif", "pdf", "bmp", "webp", "tiff",
+    "wav", "mp3", "flac", "ogg", "oga", "ogv", "opus",
+    "avi", "mkv", "webm", "flv",
+    "ico", "cur", "icns",
+    "mp4", "mov", "m4a", "m4v", "3gp", "3g2", "f4v", "heic", "heif", "avif",
+    "exe", "dll", "elf", "macho",
+    "msi", "doc", "xls", "ppt", "msg",
+    "ttf", "otf", "woff", "woff2",
+    "jp2", "jxl", "psd", "dds", "exr",
+    "sqlite", "wasm", "class", "dex",
+    "cab", "rpm", "deb", "ar",
+    "asf", "wma", "wmv",
+    "mid", "aiff", "au", "swf",
+    "glb", "blend", "rtf", "ps", "eps",
+)
+
+# Filename extensions scanned by `detect` (no path separator)
+DETECT_EXTENSIONS = (
+    "png", "jpg", "jpeg", "gif", "pdf", "bmp", "webp", "tiff", "tif",
+    "wav", "mp3", "flac", "ogg", "oga", "ogv", "opus",
+    "avi", "mkv", "webm", "flv",
+    "ico", "cur", "icns",
+    "mp4", "mov", "m4a", "m4v", "3gp", "3g2", "f4v", "heic", "heif", "avif",
+    "exe", "dll", "elf", "dylib", "so",
+    "msi", "doc", "xls", "ppt", "msg",
+    "ttf", "otf", "woff", "woff2",
+    "jp2", "jxl", "psd", "dds", "exr",
+    "sqlite", "db", "wasm", "class", "dex",
+    "cab", "rpm", "deb", "a",
+    "asf", "wma", "wmv",
+    "mid", "midi", "aiff", "aif", "au", "swf",
+    "glb", "blend", "rtf", "ps", "eps",
+)
+
+
+def supported_formats_pipe():
+    """Pipe-separated tokens for CLI usage lines."""
+    # jpeg covers .jpg/.jpeg in messaging
+    tokens = []
+    for t in SUPPORTED_COVER_TYPES:
+        if t == "jpeg":
+            tokens.extend(["jpg", "jpeg"])
+        else:
+            tokens.append(t)
+    return "|".join(tokens)
+
+
+def supported_formats_csv():
+    return ", ".join(SUPPORTED_COVER_TYPES)
 
 
 def print_banner():
@@ -229,7 +379,7 @@ def print_banner():
     colored_banner = colors['cyan'] + BANNER + colors['reset']
     print(colored_banner)
     
-    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.4{colors['reset']} | " + \
+    version_info = f"{colors['green']}[+]{colors['reset']} {colors['white']}Version 2.1.6{colors['reset']} | " + \
                    f"{colors['green']}[+]{colors['reset']} {colors['white']}Data Hidden in Plain Sight{colors['reset']}"
     print(version_info)
     print(f"{colors['green']}[+]{colors['reset']} {colors['white']}Use {colors['cyan']}detect{colors['reset']} to scan for hidden data")
@@ -255,8 +405,8 @@ def print_usage():
     print(f"    {colors['yellow']}Usage:{colors['reset']} {sys.argv[0]} pack {colors['green']}cover_file{colors['reset']} {colors['blue']}file1 [file2 ...]{colors['reset']} {colors['magenta']}output_file{colors['reset']} {colors['red']}[encryption]{colors['reset']}")
     print(f"    {colors['yellow']}Example:{colors['reset']} {sys.argv[0]} pack photo.png secret.txt hidden_photo.png")
     print(f"    {colors['yellow']}Encrypted:{colors['reset']} {sys.argv[0]} pack photo.png secret.txt hidden_photo.png --key=my.key")
-    print(f"    {colors['yellow']}Supports:{colors['reset']} PNG, JPEG, GIF, PDF, BMP, WebP, TIFF, WAV, MP3, FLAC, OGG,")
-    print(f"              AVI, MKV, WebM, FLV, ICO, CUR, ICNS, MP4, MOV, M4A, EXE, DLL, ELF, MSI, TTF, OTF, WOFF")
+    print(f"    {colors['yellow']}Supports:{colors['reset']} {supported_formats_csv().upper()}")
+    print(f"              (+ JPG alias for JPEG; DB for SQLITE; MIDI for MID; AIF for AIFF)")
     print(f"\n  {colors['bold']}{colors['cyan']}extract{colors['reset']} - {colors['white']}Extract hidden files from images/documents{colors['reset']}")
     print(f"    {colors['yellow']}Usage:{colors['reset']} {sys.argv[0]} extract {colors['green']}input_file{colors['reset']} {colors['blue']}[output_directory]{colors['reset']} {colors['red']}[encryption]{colors['reset']}")
     print(f"    {colors['yellow']}Example:{colors['reset']} {sys.argv[0]} extract hidden_photo.png extracted_files/")
@@ -600,38 +750,18 @@ def extract_chat_from_image(image_path, encryption_key=None, password=None):
             pass
 
 def extract_cover_from_chat_image(chat_image_path):
-    """Extract original cover image from a chat image (before the embedded data)"""
+    """Extract original cover image from a chat image (ZIP payload removed)."""
     input_type = detect_cover_file_type(chat_image_path)
     if not input_type:
         raise ValueError(f"Unsupported image format: {chat_image_path}")
-    
-    with open(chat_image_path, "rb") as f_in:
-        data = f_in.read()
 
-    # Prefer ZIP local-header offset from the polyglot (exact cover size after fixup).
     try:
-        zip_start = get_polyglot_zip_start(chat_image_path)
-        if 0 < zip_start < len(data):
-            return data[:zip_start]
+        return extract_cover_bytes(chat_image_path)
     except Exception:
         pass
 
-    if input_type == "png":
-        if not data.startswith(PNG_MAGIC):
-            raise ValueError(f"Not a valid PNG file: {chat_image_path}")
-        cover_data = bytearray(PNG_MAGIC)
-        pos = len(PNG_MAGIC)
-        while pos + 8 <= len(data):
-            chunk_len = int.from_bytes(data[pos:pos+4], "big")
-            chunk_type = data[pos+4:pos+8]
-            chunk_end = pos + 8 + chunk_len + 4
-            if chunk_end > len(data):
-                break
-            cover_data.extend(data[pos:chunk_end])
-            pos = chunk_end
-            if chunk_type == b"IEND":
-                break
-        return bytes(cover_data)
+    with open(chat_image_path, "rb") as f_in:
+        data = f_in.read()
 
     # Last resort: first ZIP signature (may false-match inside cover payloads).
     for sig in (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08'):
@@ -674,6 +804,8 @@ def save_chat_to_image(cover_image, chat_data, output_image, encryption_key=None
 
         try:
             if cover_type == "png":
+                # Essential PNG technique: inject ZIP immediately after the first
+                # IDAT (tweetable-polyglot-png style), skip later IDATs, keep IEND.
                 png_header = cover_in.read(len(PNG_MAGIC))
                 if png_header != PNG_MAGIC:
                     raise ValueError(f"Not a valid PNG file: {cover_image}")
@@ -702,21 +834,29 @@ def save_chat_to_image(cover_image, chat_data, output_image, encryption_key=None
                         break
                     
                     chunk_csum = int.from_bytes(chunk_csum_bytes, "big")
+
+                    if chunk_type == b"IDAT" and not content_embedded:
+                        output_out.write(chunk_len.to_bytes(4, "big"))
+                        output_out.write(chunk_type)
+                        output_out.write(chunk_body)
+                        output_out.write(chunk_csum.to_bytes(4, "big"))
+
+                        start_offset = output_out.tell()
+                        content_dat = bytearray(content_in.read())
+                        fixup_zip(content_dat, start_offset)
+                        output_out.write(content_dat)
+                        content_embedded = True
+                        continue
+
+                    if chunk_type == b"IDAT" and content_embedded:
+                        continue
                     
                     output_out.write(chunk_len.to_bytes(4, "big"))
                     output_out.write(chunk_type)
                     output_out.write(chunk_body)
                     output_out.write(chunk_csum.to_bytes(4, "big"))
                     
-                    if chunk_type == b"IEND" and not content_embedded:
-                        current_pos = output_out.tell()
-                        start_offset = current_pos
-                        
-                        content_dat = bytearray(content_in.read())
-                        fixup_zip(content_dat, start_offset)
-                        
-                        output_out.write(content_dat)
-                        content_embedded = True
+                    if chunk_type == b"IEND":
                         break
 
             elif cover_type == "jpeg":
@@ -827,7 +967,8 @@ def get_polyglot_zip_start(path):
     """Return the absolute file offset where the embedded ZIP local headers begin.
 
     PolyZip always applies ``fixup_zip``, so the whole polyglot is a valid ZIP.
-    The first local-header offset is exactly the cover size.
+    For trailing-data covers this equals the cover size; for PNG IDAT injection
+    it is the offset immediately after the first IDAT chunk.
     """
     with zipfile.ZipFile(path, 'r') as zipf:
         infos = zipf.infolist()
@@ -838,6 +979,28 @@ def get_polyglot_zip_start(path):
             eocd = data.rindex(b"PK\x05\x06")
             return int.from_bytes(data[eocd+16:eocd+20], "little")
         return min(info.header_offset for info in infos)
+
+
+def get_polyglot_zip_end(data):
+    """Return the offset just past the embedded ZIP EOCD (including comment)."""
+    eocd = data.rindex(b"PK\x05\x06")
+    comment_len = int.from_bytes(data[eocd+20:eocd+22], "little")
+    return eocd + 22 + comment_len
+
+
+def extract_cover_bytes(path):
+    """Rebuild the original cover by removing the embedded ZIP payload.
+
+    Handles both trailing-ZIP polyglots and PNG IDAT mid-file injection
+    (ZIP sits between the first IDAT and later chunks / IEND).
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    zip_start = get_polyglot_zip_start(path)
+    zip_end = get_polyglot_zip_end(data)
+    if not (0 <= zip_start <= zip_end <= len(data)):
+        raise ValueError(f"Could not locate embedded ZIP bounds in {path}")
+    return data[:zip_start] + data[zip_end:]
 
 
 def extract_embedded_zip_to_temp(path, temp_zip_path):
@@ -1066,100 +1229,170 @@ def is_likely_text_file(data, sample_size=100):
     
     return True
 
+def _ext(file_path):
+    return os.path.splitext(file_path)[1].lower().lstrip('.')
+
+
+def _ftyp_type(brand):
+    if brand in FTYP_BRANDS:
+        return FTYP_BRANDS[brand]
+    # Unknown BMFF brand — still a valid trailing-data polyglot cover
+    return "mp4"
+
+
 def detect_cover_file_type(file_path):
+    """Identify a supported cover format from magic bytes (and extension when needed)."""
     try:
         with open(file_path, "rb") as f:
-            header = f.read(16)
-            
+            header = f.read(32)
+            if not header:
+                return None
+            ext = _ext(file_path)
+
             if header.startswith(PNG_MAGIC):
                 return "png"
-            elif header.startswith(JPEG_MAGIC):
+            if header.startswith(JPEG_MAGIC):
                 return "jpeg"
-            elif header.startswith(GIF_MAGIC):
+            if header.startswith(GIF_MAGIC):
                 return "gif"
-            elif header.startswith(PDF_MAGIC):
+            if header.startswith(PDF_MAGIC):
                 return "pdf"
-            elif header.startswith(BMP_MAGIC):
+            if header.startswith(BMP_MAGIC):
                 return "bmp"
-            elif header.startswith(WEBP_MAGIC) and b"WEBP" in header:
-                return "webp"
-            elif header.startswith(TIFF_MAGIC_LE) or header.startswith(TIFF_MAGIC_BE):
+            if header.startswith(b"RIFF") and len(header) >= 12:
+                fourcc = header[8:12]
+                if fourcc == b"WEBP":
+                    return "webp"
+                if fourcc == b"WAVE":
+                    return "wav"
+                if fourcc == b"AVI ":
+                    return "avi"
+            if header.startswith(TIFF_MAGIC_LE) or header.startswith(TIFF_MAGIC_BE):
                 return "tiff"
-            elif header.startswith(WAV_MAGIC) and b"WAVE" in header:
-                return "wav"
-            elif header.startswith(b"ID3") or header.startswith(MP3_MAGIC) or header.startswith(MP3_MAGIC2) or header.startswith(MP3_MAGIC3) or header.startswith(MP3_MAGIC4):
+            if header.startswith(b"ID3") or header.startswith(MP3_MAGIC) or header.startswith(MP3_MAGIC2) or header.startswith(MP3_MAGIC3) or header.startswith(MP3_MAGIC4):
                 return "mp3"
-            elif header.startswith(FLAC_MAGIC):
+            if header.startswith(FLAC_MAGIC):
                 return "flac"
-            elif header.startswith(OGG_MAGIC):
-                return "ogg"
-            elif header.startswith(MKV_MAGIC):
-                try:
-                    f.seek(0)
-                    ebml_data = f.read(1024)
-                    if b"webm" in ebml_data:
-                        return "webm"
-                    elif b"matroska" in ebml_data:
-                        return "mkv"
-                    else:
-                        return "mkv"
-                except:
-                    return "mkv"
-            elif header.startswith(FLV_MAGIC):
+            if header.startswith(OGG_MAGIC):
+                return OGG_EXT_TYPES.get(ext, "ogg")
+            if header.startswith(MKV_MAGIC):
+                f.seek(0)
+                ebml_data = f.read(1024)
+                if b"webm" in ebml_data:
+                    return "webm"
+                return "mkv"
+            if header.startswith(FLV_MAGIC):
                 return "flv"
-            elif header.startswith(AVI_MAGIC) and b"AVI " in header:
-                return "avi"
-            elif header.startswith(ICO_MAGIC):
+            if header.startswith(ICO_MAGIC):
                 return "ico"
-            elif header.startswith(CUR_MAGIC):
+            if header.startswith(CUR_MAGIC):
                 return "cur"
-            elif header.startswith(ICNS_MAGIC):
+            if header.startswith(ICNS_MAGIC):
                 return "icns"
-            elif header.startswith(ELF_MAGIC):
+            if header.startswith(ELF_MAGIC):
                 return "elf"
-            elif header.startswith(MSI_MAGIC):
-                return "msi"
-            elif header.startswith(TTF_MAGIC):
+            if header.startswith(OLE_MAGIC):
+                return OLE_EXT_TYPES.get(ext, "msi")
+            if header.startswith(TTF_MAGIC):
                 return "ttf"
-            elif header.startswith(OTF_MAGIC):
+            if header.startswith(OTF_MAGIC):
                 return "otf"
-            elif header.startswith(WOFF_MAGIC):
+            if header.startswith(WOFF_MAGIC):
                 return "woff"
-
-            elif header.startswith(MZ_MAGIC):
-                ext = os.path.splitext(file_path)[1].lower().lstrip('.')
-                if ext == 'dll':
+            if header.startswith(WOFF2_MAGIC):
+                return "woff2"
+            if header.startswith(JP2_MAGIC) or header.startswith(b"\x00\x00\x00\x0cjP"):
+                return "jp2"
+            if header.startswith(JXL_MAGIC) or header.startswith(JXL_MAGIC_ISO):
+                return "jxl"
+            if header.startswith(PSD_MAGIC):
+                return "psd"
+            if header.startswith(DDS_MAGIC):
+                return "dds"
+            if header.startswith(EXR_MAGIC):
+                return "exr"
+            if header.startswith(SQLITE_MAGIC):
+                return "sqlite"
+            if header.startswith(WASM_MAGIC):
+                return "wasm"
+            if header.startswith(DEX_MAGIC):
+                return "dex"
+            if header.startswith(CAB_MAGIC):
+                return "cab"
+            if header.startswith(RPM_MAGIC):
+                return "rpm"
+            if header.startswith(AR_MAGIC):
+                return "deb" if ext == "deb" else "ar"
+            if header.startswith(ASF_MAGIC):
+                if ext == "wma":
+                    return "wma"
+                if ext == "wmv":
+                    return "wmv"
+                return "asf"
+            if header.startswith(MIDI_MAGIC):
+                return "mid"
+            if header.startswith(AU_MAGIC):
+                return "au"
+            if header.startswith(SWF_MAGIC_FWS) or header.startswith(SWF_MAGIC_CWS) or header.startswith(SWF_MAGIC_ZWS):
+                return "swf"
+            if header.startswith(GLB_MAGIC):
+                return "glb"
+            if header.startswith(BLEND_MAGIC):
+                return "blend"
+            if header.startswith(RTF_MAGIC):
+                return "rtf"
+            if header.startswith(PS_MAGIC):
+                return "ps"
+            if header.startswith(EPS_BINARY_MAGIC):
+                return "eps"
+            if header.startswith(AIFF_MAGIC) and len(header) >= 12 and header[8:12] in (b"AIFF", b"AIFC"):
+                return "aiff"
+            if header.startswith(MACHO_MAGIC_32) or header.startswith(MACHO_MAGIC_64) or header.startswith(MACHO_MAGIC_32_LE) or header.startswith(MACHO_MAGIC_64_LE):
+                return "macho"
+            if header.startswith(CLASS_MAGIC) or header.startswith(MACHO_FAT_MAGIC):
+                # Java class: CAFEBABE + minor(u16) + major(u16 in 45..68 typically)
+                # Mach-O fat: CAFEBABE + nfat_arch (often 1..8)
+                if len(header) >= 8:
+                    major = int.from_bytes(header[6:8], "big")
+                    nfat = int.from_bytes(header[4:8], "big")
+                    if 45 <= major <= 100:
+                        return "class"
+                    if 1 <= nfat <= 16:
+                        return "macho"
+                return "class" if ext == "class" else "macho"
+            if header.startswith(MZ_MAGIC):
+                if ext == "dll":
                     return "dll"
                 return "exe"
 
-            elif header[4:8] == b"ftyp":
-                if len(header) >= 12:
-                    brand = header[8:12]
-                    if brand == b"qt  ":
-                        return "mov"
-                    elif brand in [b"M4A ", b"M4B ", b"mp42"]:
-                        return "m4a"
-                return "mp4"
-            
+            # ISO BMFF (ftyp at offset 4)
+            if len(header) >= 12 and header[4:8] == b"ftyp":
+                return _ftyp_type(header[8:12])
 
             if len(header) >= 8:
                 size = int.from_bytes(header[0:4], byteorder='big')
-                if size >= 8 and size <= 1024:
+                if 8 <= size <= 1024:
                     f.seek(0)
                     box_data = f.read(size)
-                    if len(box_data) >= 8 and box_data[4:8] == b"ftyp":
-                        major = box_data[8:12] if len(box_data) >= 12 else None
-                        if major == b"qt  ":
-                            return "mov"
-                        return "mp4"
-            
+                    if len(box_data) >= 12 and box_data[4:8] == b"ftyp":
+                        return _ftyp_type(box_data[8:12])
+
+            # Extension fallbacks for text-ish / weak-magic formats
+            if ext == "eps":
+                f.seek(0)
+                head = f.read(64)
+                if b"%!PS" in head or head.startswith(EPS_BINARY_MAGIC):
+                    return "eps"
+            if ext in ("sqlite", "db") and header.startswith(b"SQLite"):
+                return "sqlite"
+
             return None
-    except Exception as e:
+    except Exception:
         return None
 
 if command == "pack":
     if len(sys.argv) < 5:
-        print(f"USAGE: {sys.argv[0]} pack cover.[png|pdf|jpg|gif|bmp|webp|tiff|wav|mp3|flac|ogg|avi|mkv|webm|flv|ico|cur|icns|mp4|mov|m4a|exe|dll|elf|msi|ttf|otf|woff] file1 [file2 file3 ...] output.[png|pdf|jpg|gif|bmp|webp|tiff|wav|mp3|flac|ogg|avi|mkv|webm|flv|ico|cur|icns|mp4|mov|m4a|exe|dll|elf|msi|ttf|otf|woff] [--key=file.key|--password=pass]")
+        print(f"USAGE: {sys.argv[0]} pack cover.[{supported_formats_pipe()}] file1 [file2 file3 ...] output.[{supported_formats_pipe()}] [--key=file.key|--password=pass]")
         print(f"       # Embeds files into cover file and saves to output file")
         print(f"       # Use --key=file.key for AES-256 encryption with key file")
         print(f"       # Use --password=pass for AES-256 encryption with password")
@@ -1207,7 +1440,7 @@ if command == "pack":
     
     cover_type = detect_cover_file_type(cover_file)
     if not cover_type:
-        print(f"\033[31m[!] Error: Cover file '{cover_file}' is not a supported format (png, jpg, gif, pdf, bmp, webp, tiff, wav, mp3, flac, ogg, avi, mkv, webm, flv, ico, cur, icns, mp4, mov, m4a, exe, dll, elf, msi, ttf, otf, woff)\033[0m")
+        print(f"\033[31m[!] Error: Cover file '{cover_file}' is not a supported format ({supported_formats_csv()})\033[0m")
         sys.exit(1)
     
     print(f"[\033[36m+\033[0m] Detected cover file type: {cover_type.upper()}")
@@ -1281,6 +1514,10 @@ if command == "pack":
         try:
             content_embedded = False
             if cover_type == "png":
+                # Essential PNG technique: inject ZIP immediately after the first
+                # IDAT (based on DavidBuchanan314 / tweetable-polyglot-png), skip
+                # later IDAT chunks, then continue with the remaining PNG chunks
+                # including IEND so the file still displays as an image.
                 png_header = cover_in.read(len(PNG_MAGIC))
                 if png_header != PNG_MAGIC:
                     raise ValueError(f"Not a valid PNG file: {cover_file}")
@@ -1312,29 +1549,39 @@ if command == "pack":
                         break
                     
                     chunk_csum = int.from_bytes(chunk_csum_bytes, "big")
+
+                    if chunk_type == b"IDAT" and not content_embedded:
+                        idat_count += 1
+                        print(f"[\033[36m+\033[0m] Processing IDAT chunk for embedding ZIP data")
+
+                        output_out.write(chunk_len.to_bytes(4, "big"))
+                        output_out.write(chunk_type)
+                        output_out.write(chunk_body)
+                        output_out.write(chunk_csum.to_bytes(4, "big"))
+
+                        start_offset = output_out.tell()
+                        content_dat = bytearray(content_in.read())
+                        print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
+
+                        print("[\033[36m+\033[0m] Fixing up zip offsets for PNG/ZIP compatibility...")
+                        success = fixup_zip(content_dat, start_offset)
+                        if not success:
+                            print("\033[33m[!] Warning: ZIP fix-up may not have worked correctly\033[0m")
+
+                        output_out.write(content_dat)
+                        content_embedded = True
+                        continue
+
+                    if chunk_type == b"IDAT" and content_embedded:
+                        print(f"[\033[36m+\033[0m] Skipping redundant IDAT chunk after ZIP embedding")
+                        continue
                     
                     output_out.write(chunk_len.to_bytes(4, "big"))
                     output_out.write(chunk_type)
                     output_out.write(chunk_body)
                     output_out.write(chunk_csum.to_bytes(4, "big"))
                     
-                    if chunk_type == b"IDAT":
-                        idat_count += 1
-                    
-                    if chunk_type == b"IEND" and not content_embedded:
-                        current_pos = output_out.tell()
-                        start_offset = current_pos
-                        
-                        content_dat = bytearray(content_in.read())
-                        print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
-                        
-                        print("[\033[36m+\033[0m] Fixing up zip offsets for PNG/ZIP compatibility...")
-                        success = fixup_zip(content_dat, start_offset)
-                        if not success:
-                            print("\033[33m[!] Warning: ZIP fix-up may not have worked correctly\033[0m")
-                        
-                        output_out.write(content_dat)
-                        content_embedded = True
+                    if chunk_type == b"IEND":
                         break
 
             elif cover_type == "jpeg":
@@ -1441,7 +1688,7 @@ if command == "pack":
                 output_out.write(content_dat)
                 content_embedded = True
                 
-            elif cover_type == "webp" or cover_type == "wav":
+            elif cover_type in ("webp", "wav", "avi"):
                 riff_data = cover_in.read()
                 if len(riff_data) < 12:
                     raise ValueError(f"Invalid {cover_type.upper()} file: {cover_file}, file too small")
@@ -1463,10 +1710,28 @@ if command == "pack":
                 
                 output_out.write(content_dat)
                 content_embedded = True
-                
 
+            elif cover_type == "aiff":
+                # AIFF/AIFC uses FORM container with big-endian chunk size
+                form_data = cover_in.read()
+                if len(form_data) < 12 or not form_data.startswith(b"FORM"):
+                    raise ValueError(f"Invalid AIFF file: {cover_file}")
+                form_size = int.from_bytes(form_data[4:8], "big") + 8
+                if form_size < 12 or form_size > len(form_data):
+                    raise ValueError(f"Invalid AIFF file: {cover_file}, declared FORM size is inconsistent")
+                cover_bytes = form_data[:form_size]
+                output_out.write(cover_bytes)
+                start_offset = form_size
+                print(f"[\033[32m*\033[0m] ZIP data will start at offset \033[1m{hex(start_offset)}\033[0m")
+                content_dat = bytearray(content_in.read())
+                print(f"[\033[36m+\033[0m] Fixing up zip offsets for AIFF/ZIP compatibility...")
+                success = fixup_zip(content_dat, start_offset)
+                if not success:
+                    print("\033[33m[!] Warning: ZIP fix-up may not have worked correctly\033[0m")
+                output_out.write(content_dat)
+                content_embedded = True
                 
-            elif cover_type in ["tiff", "mp3", "flac", "ogg", "avi", "mkv", "webm", "flv", "ico", "cur", "icns", "mp4", "mov", "m4a", "exe", "dll", "elf", "msi", "ttf", "otf", "woff"]:
+            elif cover_type in APPEND_COVER_TYPES:
                 format_data = cover_in.read()
                 
                 output_out.write(format_data)
@@ -1520,7 +1785,7 @@ if command == "pack":
 
 elif command == "extract":
     if len(sys.argv) < 3:
-        print(f"USAGE: {sys.argv[0]} extract input.[png|pdf|jpg|gif|bmp|webp|tiff|wav|mp3|flac|ogg|avi|mkv|webm|flv|ico|cur|icns|mp4|mov|m4a|exe|dll|elf|msi|ttf|otf|woff] [output] [--key=file.key|--password=pass]")
+        print(f"USAGE: {sys.argv[0]} extract input.[{supported_formats_pipe()}] [output] [--key=file.key|--password=pass]")
         print(f"       # If output is omitted, extracts to directory named after input file")
         print(f"       # Use --key=file.key for AES-256 decryption with key file")
         print(f"       # Use --password=pass for AES-256 decryption with password")
@@ -1571,7 +1836,7 @@ elif command == "extract":
     
     input_type = detect_cover_file_type(input_file)
     if not input_type:
-        print(f"\033[31m[!] Error: Input file '{input_file}' is not a supported format (png, jpg, gif, pdf, bmp, webp, tiff, wav, mp3, flac, ogg, avi, mkv, webm, flv, ico, cur, icns, mp4, mov, m4a, exe, dll, elf, msi, ttf, otf, woff)\033[0m")
+        print(f"\033[31m[!] Error: Input file '{input_file}' is not a supported format ({supported_formats_csv()})\033[0m")
         sys.exit(1)
     
     print(f"[\033[36m+\033[0m] Detected input file type: {input_type.upper()}")
@@ -1712,7 +1977,7 @@ elif command == "detect":
             
         file_type = detect_cover_file_type(file_path)
         if not file_type:
-            print(f"\033[31m[!] File '{file_path}' is not a supported format (png, jpg, gif, pdf, bmp, webp, tiff, wav, mp3, flac, ogg, avi, mkv, webm, flv, ico, cur, icns, mp4, mov, m4a, exe, dll, elf, msi, ttf, otf, woff)\033[0m")
+            print(f"\033[31m[!] File '{file_path}' is not a supported format ({supported_formats_csv()})\033[0m")
             return False
         
         print(f"[\033[36m*\033[0m] File type: \033[1m{file_type.upper()}\033[0m")
@@ -1837,7 +2102,19 @@ elif command == "detect":
     else:
         print("\033[36m[*]\033[0m Scanning current directory for files with potential embedded content...")
         
-        supported_files = (glob.glob("*.png") + glob.glob("*.jpg") + glob.glob("*.jpeg") + glob.glob("*.gif") + glob.glob("*.pdf") + glob.glob("*.bmp") + glob.glob("*.webp") + glob.glob("*.tiff") + glob.glob("*.tif") + glob.glob("*.wav") + glob.glob("*.mp3") + glob.glob("*.flac") + glob.glob("*.ogg") + glob.glob("*.avi") + glob.glob("*.mkv") + glob.glob("*.webm") + glob.glob("*.flv") + glob.glob("*.ico") + glob.glob("*.cur") + glob.glob("*.icns") + glob.glob("*.mp4") + glob.glob("*.mov") + glob.glob("*.m4a") + glob.glob("*.exe") + glob.glob("*.dll") + glob.glob("*.elf") + glob.glob("*.msi") + glob.glob("*.ttf") + glob.glob("*.otf") + glob.glob("*.woff"))
+        supported_files = []
+        for ext in DETECT_EXTENSIONS:
+            supported_files.extend(glob.glob(f"*.{ext}"))
+            supported_files.extend(glob.glob(f"*.{ext.upper()}"))
+        # De-dupe while preserving order (case-insensitive filesystems)
+        seen = set()
+        deduped = []
+        for path in supported_files:
+            key = os.path.normcase(os.path.abspath(path))
+            if key not in seen:
+                seen.add(key)
+                deduped.append(path)
+        supported_files = deduped
         
         if not supported_files:
             print("\033[33m[!]\033[0m No supported files found in the current directory.")

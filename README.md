@@ -1,44 +1,24 @@
 # PolyZip
 ##  (Nothing.. is.. Safe..)
 
-PolyZip is a Python 3 command-line tool that embeds ZIP archives into a wide range of media and document formats—PNG, JPEG, GIF, PDF, BMP, WebP, TIFF, WAV, MP3, FLAC, OGG, AVI, MKV, WebM, FLV, ICO, CUR, ICNS, MP4, MOV, M4A, EXE, DLL, ELF, MSI, TTF, OTF, and WOFF —by leveraging each format's trailing-data tolerance. For every supported cover type it appends a ZIP payload after the valid cover bytes (after PNG `IEND`, JPEG EOI, GIF trailer, PDF `%%EOF`, BMP/RIFF declared size, or the end of the file for formats without a declared length) and rewrites ZIP central-directory offsets so the **entire polyglot file** is a valid ZIP. Extraction opens that whole-file ZIP (never slicing on single-byte markers like GIF `0x3B`, which collide with payload data). The resulting files display normally in standard viewers yet remain fully valid ZIP archives when renamed to `.zip` or extracted with standard tools.
+PolyZip is a Python 3 command-line tool that embeds ZIP archives into a wide range of media, document, font, archive, and binary formats. **For PNG**, it uses the essential [tweetable-polyglot-png](https://github.com/DavidBuchanan314/tweetable-polyglot-png) technique: inject the ZIP immediately after the first `IDAT` chunk, skip later IDATs, keep `IEND`, and rewrite ZIP central-directory offsets. **For other formats**, it appends ZIP after valid cover bytes (JPEG EOI, GIF trailer, PDF `%%EOF`, BMP/RIFF/AIFF declared size, or EOF) with the same offset fix-up so the **entire polyglot** is a valid ZIP. Extraction opens that whole-file ZIP (never slicing on single-byte markers like GIF `0x3B`). Files display normally yet remain extractable with standard ZIP tools.
 
-**Encryption:** PolyZip 2.1.4 includes AES-256-GCM encryption for both file hiding and chat functionality. Hide encrypted files or create encrypted chat logs within any supported file format. Password mode uses Argon2id when available (Scrypt fallback) with a per-archive salt stored in `metadata.json`; key-file mode uses a 32-byte AES key.
+**Supported cover families (60+ types):** images (PNG, JPEG, GIF, BMP, WebP, TIFF, JP2, JXL, PSD, DDS, EXR, ICO, CUR, ICNS), documents (PDF, RTF, PS, EPS, DOC, XLS, PPT, MSG, MSI), audio (WAV, MP3, FLAC, OGG/OGA/OPUS, AIFF, AU, MID, M4A, WMA), video/containers (AVI, MKV, WebM, FLV, MP4, MOV, M4V, 3GP, 3G2, F4V, OGV, HEIC/HEIF, AVIF, ASF, WMV, SWF), fonts (TTF, OTF, WOFF, WOFF2), binaries (EXE, DLL, ELF, Mach-O, WASM, CLASS, DEX), and other containers (SQLite, CAB, RPM, DEB/AR, GLB, Blend).
+
+**Encryption:** PolyZip 2.1.6 includes AES-256-GCM encryption for both file hiding and chat functionality. Hide encrypted files or create encrypted chat logs within any supported file format. Password mode uses Argon2id when available (Scrypt fallback) with a per-archive salt stored in `metadata.json`; key-file mode uses a 32-byte AES key.
 
 Original PNG+ZIP polyglot technique by [DavidBuchanan314](https://github.com/DavidBuchanan314/tweetable-polyglot-png); extended multi-format embedding, multi-file packing, extraction, detection, and encrypted chat implementation by [InfoSecREDD](https://github.com/InfoSecREDD).
 
 ## Features
 
-- Create polyglot files from multiple formats:
-  - **PNG + ZIP**
-  - **JPG + ZIP**
-  - **JPEG + ZIP**
-  - **GIF + ZIP**
-  - **PDF + ZIP**
-  - **BMP + ZIP**
-  - **WebP + ZIP**
-  - **TIFF + ZIP**
-  - **WAV + ZIP**
-  - **MP3 + ZIP**
-  - **FLAC + ZIP**
-  - **OGG + ZIP**
-  - **AVI + ZIP**
-  - **MKV + ZIP**
-  - **WebM + ZIP**
-  - **FLV + ZIP**
-  - **ICO + ZIP**
-  - **CUR + ZIP**
-  - **ICNS + ZIP**
-  - **MP4 + ZIP**
-  - **MOV + ZIP**
-  - **M4A + ZIP**
-  - **EXE + ZIP**
-  - **DLL + ZIP**
-  - **ELF + ZIP**
-  - **MSI + ZIP**
-  - **TTF + ZIP**
-  - **OTF + ZIP**
-  - **WOFF + ZIP**
+- Create polyglot files from 60+ cover formats, including:
+  - **Images:** PNG, JPEG/JPG, GIF, BMP, WebP, TIFF, JP2, JXL, PSD, DDS, EXR, ICO, CUR, ICNS, HEIC, HEIF, AVIF
+  - **Documents:** PDF, RTF, PS, EPS, DOC, XLS, PPT, MSG, MSI
+  - **Audio:** WAV, MP3, FLAC, OGG, OGA, OPUS, AIFF, AU, MID/MIDI, M4A, WMA
+  - **Video / containers:** AVI, MKV, WebM, FLV, MP4, MOV, M4V, 3GP, 3G2, F4V, OGV, ASF, WMV, SWF
+  - **Fonts:** TTF, OTF, WOFF, WOFF2
+  - **Binaries / code:** EXE, DLL, ELF, Mach-O, WASM, Java CLASS, Android DEX
+  - **Other:** SQLite/DB, CAB, RPM, DEB/AR, GLB, Blender, and more
 
 - **🔒 Comprehensive Encryption System**:
   - **Encrypted File Hiding**: Secure file embedding with AES-256-GCM encryption
