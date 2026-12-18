@@ -1,3 +1,8 @@
 .poly_venv/
 __pycache__/
 *.py[cod]
+.DS_Store
+*.key
+docs/screenshots/demo_*.png
+docs/screenshots/extracted/
+docs/screenshots/chat_poly.png

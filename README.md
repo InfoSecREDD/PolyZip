@@ -35,6 +35,7 @@ Original PNG+ZIP polyglot technique by [DavidBuchanan314](https://github.com/Dav
 - Support for multiple files in a single container
 - Automatic virtual environment management
 - Cross-platform compatibility
+- **Desktop GUI** for Windows, macOS, and Linux (dark cyan theme)
 
 ## Installation
 
@@ -53,6 +54,27 @@ chmod +x poly.py
 ```bash
 ./poly.py
 ```
+
+## GUI (Windows / macOS / Linux)
+
+PolyZip includes a modern desktop GUI built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter). It covers **Pack**, **Extract**, **Detect**, and **Chat**, with optional password or key-file encryption, and streams CLI output into an activity log.
+
+### GUI setup
+
+```bash
+pip install -r requirements-gui.txt
+python poly_gui.py
+```
+
+On Linux, the system Tk bindings are also required (`python3-tk` on Debian/Ubuntu, `tk` on Fedora/Arch). macOS and Windows usually ship with Tk via the official Python installer.
+
+| Pack | Extract |
+|:----:|:-------:|
+| ![Pack view](docs/screenshots/gui-pack.png) | ![Extract view](docs/screenshots/gui-extract.png) |
+
+| Detect | Chat |
+|:------:|:----:|
+| ![Detect view](docs/screenshots/gui-detect.png) | ![Chat view](docs/screenshots/gui-chat.png) |
 
 ## Usage
 
