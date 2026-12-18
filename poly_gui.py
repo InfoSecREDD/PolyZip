@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-PolyZip GUI — cross-platform desktop front-end for PolyZip.
+PolyZip GUI — cyber-styled cross-platform front-end for PolyZip.
 
-Wraps pack / extract / detect / chat via the poly.py CLI so the existing
-polyglot engine stays the single source of truth.
+Consistent tool screens (controls + live cover preview + activity feed),
+subtle HUD animations, and dark-cyan neon accents. Wraps poly.py via CLI.
 """
 
 from __future__ import annotations
@@ -23,20 +23,28 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 POLY_SCRIPT = os.path.join(SCRIPT_DIR, "poly.py")
 THEME_PATH = os.path.join(SCRIPT_DIR, "gui", "themes", "dark_cyan.json")
 
-# Visual tokens (dark cyan accent)
+# ── cyber palette ───────────────────────────────────────────────────────
 CYAN = "#0E7490"
 CYAN_BRIGHT = "#06B6D4"
-CYAN_SOFT = "#22D3EE"
-CYAN_DIM = "#164E63"
-BG_MAIN = "#0B1419"
-BG_SIDE = "#0D181E"
-BG_PANEL = "#111C22"
-BG_INPUT = "#1A2A33"
-TEXT = "#E6F1F4"
-TEXT_MUTED = "#8AA3AD"
-DANGER = "#F87171"
+CYAN_SOFT = "#67E8F9"
+CYAN_GLOW = "#22D3EE"
+CYAN_DIM = "#134E5A"
+CYAN_DEEP = "#0A3A44"
+BG_VOID = "#050A0E"
+BG_MAIN = "#070F14"
+BG_SIDE = "#061015"
+BG_PANEL = "#0B1620"
+BG_PANEL_2 = "#0E1C27"
+BG_INPUT = "#10212C"
+BG_PREVIEW = "#08141B"
+TEXT = "#E8F7FA"
+TEXT_MUTED = "#7EA3AF"
+TEXT_DIM = "#4E6B75"
+DANGER = "#FB7185"
 SUCCESS = "#34D399"
+WARN = "#FBBF24"
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico"}
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -45,7 +53,6 @@ def strip_ansi(text: str) -> str:
 
 
 def ensure_gui_deps() -> None:
-    """Install CustomTkinter / Pillow if missing (user site or venv)."""
     missing = []
     for pkg, mod in (("customtkinter", "customtkinter"), ("pillow", "PIL")):
         try:
@@ -61,22 +68,44 @@ def ensure_gui_deps() -> None:
 ensure_gui_deps()
 
 import customtkinter as ctk  # noqa: E402
+from PIL import Image, ImageDraw, ImageTk  # noqa: E402
 
 
 def poly_python() -> str:
-    """Prefer the PolyZip managed venv interpreter when available."""
     if platform.system() == "Windows":
         candidate = os.path.join(SCRIPT_DIR, ".poly_venv", "Scripts", "python.exe")
     else:
         candidate = os.path.join(SCRIPT_DIR, ".poly_venv", "bin", "python")
-    if os.path.isfile(candidate):
-        return candidate
-    return sys.executable
+    return candidate if os.path.isfile(candidate) else sys.executable
 
 
+def mono(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
+    family = "Consolas" if platform.system() == "Windows" else "Courier New"
+    return ctk.CTkFont(family=family, size=size, weight=weight)
+
+
+def ui_font(size: int = 13, weight: str = "normal") -> ctk.CTkFont:
+    if platform.system() == "Darwin":
+        family = "Menlo"
+    elif platform.system() == "Windows":
+        family = "Segoe UI"
+    else:
+        family = "DejaVu Sans"
+    return ctk.CTkFont(family=family, size=size, weight=weight)
+
+
+def human_size(n: int) -> str:
+    units = ["B", "KB", "MB", "GB"]
+    size = float(n)
+    for u in units:
+        if size < 1024 or u == units[-1]:
+            return f"{size:.0f} {u}" if u == "B" else f"{size:.1f} {u}"
+        size /= 1024
+    return f"{n} B"
+
+
+# ── CLI runner ──────────────────────────────────────────────────────────
 class PolyRunner:
-    """Run poly.py commands on a worker thread and stream cleaned output."""
-
     def __init__(self, on_line: Callable[[str], None], on_done: Callable[[int], None]):
         self.on_line = on_line
         self.on_done = on_done
@@ -107,10 +136,8 @@ class PolyRunner:
                 self.on_line(f"[!] Failed to start PolyZip: {exc}")
                 self.on_done(1)
                 return
-
             with self._lock:
                 self._proc = proc
-
             assert proc.stdout is not None
             for raw in proc.stdout:
                 line = strip_ansi(raw).rstrip("\n")
@@ -124,39 +151,134 @@ class PolyRunner:
         threading.Thread(target=worker, daemon=True).start()
 
 
-class PathRow(ctk.CTkFrame):
-    """Labeled path entry with browse button."""
+# ── animated cyber chrome ───────────────────────────────────────────────
+class CyberBackdrop(tk.Canvas):
+    """Void canvas with drifting grid + scanline sweep."""
 
+    def __init__(self, master, **kwargs):
+        super().__init__(
+            master,
+            highlightthickness=0,
+            bg=BG_VOID,
+            bd=0,
+            **kwargs,
+        )
+        self._phase = 0.0
+        self._scan = 0
+        self.bind("<Configure>", self._redraw)
+        self.after(40, self._tick)
+
+    def _redraw(self, _event=None) -> None:
+        self.delete("all")
+        w = max(self.winfo_width(), 2)
+        h = max(self.winfo_height(), 2)
+        step = 28
+        offset = int(self._phase) % step
+        for x in range(-step + offset, w + step, step):
+            self.create_line(x, 0, x, h, fill="#0C1E28")
+        for y in range(-step + offset, h + step, step):
+            self.create_line(0, y, w, y, fill="#0C1E28")
+        # soft vignette corners via arcs of cyan haze
+        self.create_oval(-80, -80, 180, 180, outline="", fill="#0A2030")
+        self.create_oval(w - 160, h - 160, w + 80, h + 80, outline="", fill="#071820")
+        # scanline
+        y = self._scan % (h + 40) - 20
+        self.create_rectangle(0, y, w, y + 3, outline="", fill="#0E3A48")
+        self.create_line(0, y + 1, w, y + 1, fill=CYAN_DIM)
+
+    def _tick(self) -> None:
+        self._phase += 0.35
+        self._scan += 3
+        self._redraw()
+        self.after(40, self._tick)
+
+
+class GlowCard(ctk.CTkFrame):
+    """Panel with a pulsing cyan border."""
+
+    def __init__(self, master, title: str = "", **kwargs):
+        kwargs.setdefault("fg_color", BG_PANEL)
+        kwargs.setdefault("corner_radius", 14)
+        kwargs.setdefault("border_width", 1)
+        kwargs.setdefault("border_color", CYAN_DIM)
+        super().__init__(master, **kwargs)
+        self._pulse_i = 0
+        self._pulse_colors = [CYAN_DEEP, CYAN_DIM, CYAN, CYAN_DIM, CYAN_DEEP]
+        self._alive = True
+        if title:
+            head = ctk.CTkFrame(self, fg_color="transparent")
+            head.pack(fill="x", padx=14, pady=(12, 4))
+            ctk.CTkLabel(
+                head,
+                text=f"▸ {title}",
+                font=mono(12, "bold"),
+                text_color=CYAN_GLOW,
+                anchor="w",
+            ).pack(side="left")
+            self._dot = ctk.CTkLabel(head, text="●", font=mono(10), text_color=CYAN_DIM)
+            self._dot.pack(side="right")
+        else:
+            self._dot = None
+        self.after(120, self._pulse)
+
+    def _pulse(self) -> None:
+        if not self._alive:
+            return
+        color = self._pulse_colors[self._pulse_i % len(self._pulse_colors)]
+        try:
+            self.configure(border_color=color)
+            if self._dot is not None:
+                self._dot.configure(text_color=color)
+        except tk.TclError:
+            return
+        self._pulse_i += 1
+        self.after(180, self._pulse)
+
+    def destroy(self) -> None:
+        self._alive = False
+        super().destroy()
+
+
+class PathRow(ctk.CTkFrame):
     def __init__(
         self,
         master,
         label: str,
         browse: Callable[[], None],
         placeholder: str = "",
+        on_change: Optional[Callable[[str], None]] = None,
         **kwargs,
     ):
         super().__init__(master, fg_color="transparent", **kwargs)
         self.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(self, text=label, width=110, anchor="w", text_color=TEXT_MUTED).grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
+        self._on_change = on_change
+        ctk.CTkLabel(
+            self, text=label.upper(), width=96, anchor="w", font=mono(10), text_color=TEXT_MUTED
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.var = ctk.StringVar()
+        if on_change:
+            self.var.trace_add("write", lambda *_: on_change(self.var.get().strip()))
         self.entry = ctk.CTkEntry(
             self,
             textvariable=self.var,
             placeholder_text=placeholder,
-            height=36,
+            height=34,
             fg_color=BG_INPUT,
+            border_color=CYAN_DIM,
+            font=mono(11),
         )
         self.entry.grid(row=0, column=1, sticky="ew")
         ctk.CTkButton(
             self,
-            text="Browse",
-            width=90,
-            height=36,
+            text="◉ BROWSE",
+            width=100,
+            height=34,
+            font=mono(10, "bold"),
             command=browse,
-            fg_color=CYAN_DIM,
+            fg_color=CYAN_DEEP,
             hover_color=CYAN,
+            border_width=1,
+            border_color=CYAN_DIM,
         ).grid(row=0, column=2, padx=(8, 0))
 
     def get(self) -> str:
@@ -167,33 +289,31 @@ class PathRow(ctk.CTkFrame):
 
 
 class EncryptionPanel(ctk.CTkFrame):
-    """None / password / key-file encryption controls."""
-
     def __init__(self, master, **kwargs):
-        super().__init__(master, fg_color=BG_PANEL, corner_radius=12, **kwargs)
-        self.grid_columnconfigure(1, weight=1)
-
+        super().__init__(master, fg_color=BG_PANEL_2, corner_radius=10, border_width=1, border_color=CYAN_DEEP, **kwargs)
+        self.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            self, text="Encryption", font=ctk.CTkFont(size=13, weight="bold")
-        ).grid(row=0, column=0, columnspan=3, sticky="w", padx=14, pady=(10, 4))
-
+            self, text="ENCRYPTION // AES-256-GCM", font=mono(10, "bold"), text_color=CYAN_SOFT, anchor="w"
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
         self.mode = ctk.StringVar(value="None")
         self.seg = ctk.CTkSegmentedButton(
             self,
             values=["None", "Password", "Key file"],
             variable=self.mode,
             command=self._on_mode,
-            height=30,
+            height=28,
+            font=mono(10),
+            selected_color=CYAN,
+            selected_hover_color=CYAN_BRIGHT,
+            unselected_color=BG_INPUT,
+            unselected_hover_color=CYAN_DEEP,
         )
-        self.seg.grid(row=1, column=0, columnspan=3, sticky="ew", padx=14, pady=(0, 6))
-
+        self.seg.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
         self.password = ctk.CTkEntry(
-            self, placeholder_text="Password", show="•", height=36, fg_color=BG_INPUT
+            self, placeholder_text="password", show="•", height=32, fg_color=BG_INPUT, font=mono(11)
         )
-        self.key_row = PathRow(
-            self, "Key file", self._browse_key, placeholder="path/to/file.key"
-        )
-        self._spacer = ctk.CTkFrame(self, height=8, fg_color="transparent")
+        self.key_row = PathRow(self, "Key", self._browse_key, placeholder="file.key")
+        self._spacer = ctk.CTkFrame(self, height=4, fg_color="transparent")
         self._on_mode("None")
 
     def _browse_key(self) -> None:
@@ -209,11 +329,11 @@ class EncryptionPanel(ctk.CTkFrame):
         self.key_row.grid_forget()
         self._spacer.grid_forget()
         if value == "Password":
-            self.password.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 14))
+            self.password.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
         elif value == "Key file":
-            self.key_row.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 14))
+            self.key_row.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
         else:
-            self._spacer.grid(row=2, column=0, pady=(0, 8))
+            self._spacer.grid(row=2, column=0, pady=(0, 6))
 
     def cli_args(self) -> list[str]:
         mode = self.mode.get()
@@ -230,356 +350,606 @@ class EncryptionPanel(ctk.CTkFrame):
         return []
 
 
+class CoverPreview(ctk.CTkFrame):
+    """Live cover / polyglot preview with cyber frame + metadata."""
+
+    PREVIEW_W = 320
+    PREVIEW_H = 260
+
+    def __init__(self, master, caption: str = "COVER PREVIEW", **kwargs):
+        super().__init__(
+            master,
+            fg_color=BG_PREVIEW,
+            corner_radius=12,
+            border_width=1,
+            border_color=CYAN_DIM,
+            **kwargs,
+        )
+        self._path: Optional[str] = None
+        self._photo: Optional[ImageTk.PhotoImage] = None
+        self._ctk_image: Optional[ctk.CTkImage] = None
+        self._scan_job: Optional[str] = None
+        self._scan_y = 0
+
+        ctk.CTkLabel(
+            self, text=f"◈ {caption}", font=mono(11, "bold"), text_color=CYAN_GLOW, anchor="w"
+        ).pack(fill="x", padx=12, pady=(10, 4))
+
+        self.stage = tk.Canvas(
+            self,
+            width=self.PREVIEW_W,
+            height=self.PREVIEW_H,
+            bg=BG_VOID,
+            highlightthickness=1,
+            highlightbackground=CYAN_DEEP,
+            bd=0,
+        )
+        self.stage.pack(padx=12, pady=(0, 8))
+
+        self.meta = ctk.CTkLabel(
+            self,
+            text="NO SIGNAL  //  await cover file",
+            font=mono(10),
+            text_color=TEXT_DIM,
+            anchor="w",
+            justify="left",
+        )
+        self.meta.pack(fill="x", padx=12, pady=(0, 12))
+        self.clear()
+        self.after(50, self._animate_scan)
+
+    def clear(self, message: str = "NO SIGNAL  //  await cover file") -> None:
+        self._path = None
+        self._photo = None
+        self._ctk_image = None
+        self.stage.delete("all")
+        self._draw_empty()
+        self.meta.configure(text=message, text_color=TEXT_DIM)
+
+    def _draw_empty(self) -> None:
+        w, h = self.PREVIEW_W, self.PREVIEW_H
+        self.stage.create_rectangle(0, 0, w, h, fill=BG_VOID, outline="")
+        for i in range(0, w, 16):
+            self.stage.create_line(i, 0, i, h, fill="#0A1820")
+        for i in range(0, h, 16):
+            self.stage.create_line(0, i, w, i, fill="#0A1820")
+        self.stage.create_text(
+            w // 2,
+            h // 2 - 8,
+            text="∅",
+            fill=CYAN_DIM,
+            font=("Courier New", 36),
+        )
+        self.stage.create_text(
+            w // 2,
+            h // 2 + 28,
+            text="AWAITING INPUT",
+            fill=TEXT_DIM,
+            font=("Courier New", 10),
+        )
+
+    def _animate_scan(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.stage.delete("scan")
+        y = self._scan_y % (self.PREVIEW_H + 20) - 10
+        self.stage.create_line(0, y, self.PREVIEW_W, y, fill=CYAN_DIM, tags="scan")
+        self.stage.create_rectangle(
+            0, y, self.PREVIEW_W, y + 8, fill="#0A2A34", outline="", stipple="gray50", tags="scan"
+        )
+        self._scan_y += 4
+        self.after(45, self._animate_scan)
+
+    def show_path(self, path: str) -> None:
+        path = (path or "").strip()
+        if not path:
+            self.clear()
+            return
+        if path == self._path and self._photo is not None:
+            return
+        self._path = path
+        if not os.path.isfile(path):
+            self.clear(f"MISSING  //  {os.path.basename(path)}")
+            self._draw_badge("?", "FILE NOT FOUND", path)
+            return
+
+        ext = os.path.splitext(path)[1].lower()
+        size = os.path.getsize(path)
+        name = os.path.basename(path)
+
+        if ext in IMAGE_EXTS:
+            try:
+                self._show_image(path, name, size, ext)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self._draw_badge(ext.lstrip(".").upper() or "IMG", f"DECODE FAIL: {exc}", path)
+                self.meta.configure(
+                    text=f"{name}\n{human_size(size)}  ·  {ext or 'bin'}",
+                    text_color=WARN,
+                )
+                return
+
+        label = ext.lstrip(".").upper() or "BIN"
+        self._draw_badge(label, "NON-IMAGE COVER", path)
+        self.meta.configure(
+            text=f"{name}\n{human_size(size)}  ·  {label}  ·  preview = format badge",
+            text_color=TEXT_MUTED,
+        )
+
+    def _show_image(self, path: str, name: str, size: int, ext: str) -> None:
+        img = Image.open(path)
+        img = img.convert("RGBA")
+        iw, ih = img.size
+        scale = min(self.PREVIEW_W / iw, self.PREVIEW_H / ih, 1.0)
+        nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))
+        img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+
+        # letterbox onto void with cyan frame
+        canvas_img = Image.new("RGBA", (self.PREVIEW_W, self.PREVIEW_H), (5, 10, 14, 255))
+        ox, oy = (self.PREVIEW_W - nw) // 2, (self.PREVIEW_H - nh) // 2
+        canvas_img.paste(img, (ox, oy), img if img.mode == "RGBA" else None)
+        draw = ImageDraw.Draw(canvas_img)
+        draw.rectangle([0, 0, self.PREVIEW_W - 1, self.PREVIEW_H - 1], outline=(14, 116, 144, 180))
+        draw.rectangle([2, 2, self.PREVIEW_W - 3, self.PREVIEW_H - 3], outline=(6, 182, 212, 60))
+
+        self._photo = ImageTk.PhotoImage(canvas_img)
+        self.stage.delete("all")
+        self.stage.create_image(0, 0, anchor="nw", image=self._photo)
+        self.meta.configure(
+            text=f"{name}\n{iw}×{ih}px  ·  {human_size(size)}  ·  {ext.lstrip('.').upper()}",
+            text_color=CYAN_SOFT,
+        )
+
+    def _draw_badge(self, code: str, subtitle: str, path: str) -> None:
+        w, h = self.PREVIEW_W, self.PREVIEW_H
+        self.stage.delete("all")
+        self.stage.create_rectangle(0, 0, w, h, fill=BG_VOID, outline="")
+        for i in range(0, w, 20):
+            self.stage.create_line(i, 0, i, h, fill="#0A1820")
+        for i in range(0, h, 20):
+            self.stage.create_line(0, i, w, i, fill="#0A1820")
+        self.stage.create_rectangle(40, 70, w - 40, h - 70, outline=CYAN, width=2)
+        self.stage.create_text(w // 2, h // 2 - 18, text=code[:8], fill=CYAN_GLOW, font=("Courier New", 28, "bold"))
+        self.stage.create_text(w // 2, h // 2 + 18, text=subtitle, fill=TEXT_MUTED, font=("Courier New", 9))
+        self.stage.create_text(
+            w // 2, h - 28, text=os.path.basename(path)[:40], fill=TEXT_DIM, font=("Courier New", 8)
+        )
+
+    def flash_ok(self) -> None:
+        """Brief success border flash after a successful pack/extract."""
+        self.configure(border_color=SUCCESS)
+
+        def restore() -> None:
+            try:
+                self.configure(border_color=CYAN_DIM)
+            except tk.TclError:
+                pass
+
+        self.after(700, restore)
+
+
+class ToolScreen(ctk.CTkFrame):
+    """Shared layout: left controls + right preview. Keeps every tool familiar."""
+
+    def __init__(self, master, title: str, blurb: str, **kwargs):
+        super().__init__(master, fg_color="transparent", **kwargs)
+        self.grid_columnconfigure(0, weight=3)
+        self.grid_columnconfigure(1, weight=2)
+        self.grid_rowconfigure(1, weight=1)
+
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        ctk.CTkLabel(head, text=title.upper(), font=mono(18, "bold"), text_color=TEXT).pack(
+            side="left"
+        )
+        ctk.CTkLabel(head, text=f"  //  {blurb}", font=mono(11), text_color=TEXT_MUTED).pack(
+            side="left", padx=(4, 0)
+        )
+
+        self.controls = GlowCard(self, title="CONTROLS")
+        self.controls.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+        self.body = ctk.CTkFrame(self.controls, fg_color="transparent")
+        self.body.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        self.body.grid_columnconfigure(0, weight=1)
+
+        self.preview_card = GlowCard(self, title="PREVIEW")
+        self.preview_card.grid(row=1, column=1, sticky="nsew")
+        self.preview = CoverPreview(self.preview_card, caption="COVER SIGNAL")
+        self.preview.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+
+# ── main application ────────────────────────────────────────────────────
 class PolyZipApp(ctk.CTk):
+    NAV = ("Pack", "Extract", "Detect", "Chat")
+
     def __init__(self):
         super().__init__()
-        self.title("PolyZip")
-        self.geometry("1100x800")
-        self.minsize(920, 680)
+        self.title("PolyZip // CYBER")
+        self.geometry("1200x820")
+        self.minsize(1020, 720)
         self.configure(fg_color=BG_MAIN)
 
         self._busy = False
         self._log_q: queue.Queue[tuple[str, object]] = queue.Queue()
         self._runner = PolyRunner(self._enqueue_line, self._enqueue_done)
-        self._views: dict[str, ctk.CTkFrame] = {}
+        self._views: dict[str, ToolScreen] = {}
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._payload_files: list[str] = []
+        self._boot_i = 0
+        self._status_pulse = 0
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
+
+        self._backdrop = CyberBackdrop(self)
+        self._backdrop.place(relx=0, rely=0, relwidth=1, relheight=1)
+
+        self._shell = ctk.CTkFrame(self, fg_color="transparent")
+        self._shell.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self._shell.grid_columnconfigure(1, weight=1)
+        self._shell.grid_rowconfigure(0, weight=1)
 
         self._build_sidebar()
         self._build_main()
         self._show("Pack")
         self.after(80, self._drain_queue)
+        self.after(60, self._boot_sequence)
+        self.after(400, self._pulse_status)
 
         if not os.path.isfile(POLY_SCRIPT):
             messagebox.showerror("PolyZip", f"Cannot find poly.py next to the GUI:\n{POLY_SCRIPT}")
 
-    # ── layout ──────────────────────────────────────────────────────────
+    # ── chrome ──────────────────────────────────────────────────────────
     def _build_sidebar(self) -> None:
-        side = ctk.CTkFrame(self, width=200, corner_radius=0, fg_color=BG_SIDE)
+        side = ctk.CTkFrame(
+            self._shell, width=210, corner_radius=0, fg_color=BG_SIDE, border_width=0
+        )
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
-        side.grid_rowconfigure(6, weight=1)
+        side.grid_rowconfigure(7, weight=1)
 
         brand = ctk.CTkFrame(side, fg_color="transparent")
-        brand.grid(row=0, column=0, sticky="ew", padx=18, pady=(28, 8))
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(26, 4))
+        self._brand = ctk.CTkLabel(
+            brand, text="POLYZIP", font=mono(22, "bold"), text_color=CYAN_GLOW
+        )
+        self._brand.pack(anchor="w")
         ctk.CTkLabel(
-            brand,
-            text="PolyZip",
-            font=ctk.CTkFont(family="Segoe UI", size=26, weight="bold"),
-            text_color=CYAN_SOFT,
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            brand,
-            text="Hide anything in plain sight",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_MUTED,
+            brand, text="ghost_in_the_file.exe", font=mono(10), text_color=TEXT_DIM
         ).pack(anchor="w", pady=(2, 0))
 
-        accent = ctk.CTkFrame(side, height=3, fg_color=CYAN, corner_radius=2)
-        accent.grid(row=1, column=0, sticky="ew", padx=18, pady=(8, 20))
-
-        for i, name in enumerate(("Pack", "Extract", "Detect", "Chat"), start=2):
-            btn = ctk.CTkButton(
-                side,
-                text=name,
-                height=40,
-                corner_radius=10,
-                anchor="w",
-                font=ctk.CTkFont(size=14, weight="bold"),
-                fg_color="transparent",
-                hover_color=CYAN_DIM,
-                text_color=TEXT,
-                command=lambda n=name: self._show(n),
-            )
-            btn.grid(row=i, column=0, sticky="ew", padx=12, pady=4)
-            self._nav_buttons[name] = btn
+        self._accent = ctk.CTkFrame(side, height=2, fg_color=CYAN, corner_radius=0)
+        self._accent.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 16))
 
         ctk.CTkLabel(
-            side,
-            text="v2.1.6  ·  GUI",
-            font=ctk.CTkFont(size=11),
-            text_color=TEXT_MUTED,
-        ).grid(row=7, column=0, sticky="sw", padx=18, pady=18)
+            side, text="MODULES", font=mono(9), text_color=TEXT_DIM, anchor="w"
+        ).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 6))
+
+        for i, name in enumerate(self.NAV, start=3):
+            btn = ctk.CTkButton(
+                side,
+                text=f"  {name.upper()}",
+                height=42,
+                corner_radius=8,
+                anchor="w",
+                font=mono(12, "bold"),
+                fg_color="transparent",
+                hover_color=CYAN_DEEP,
+                text_color=TEXT,
+                border_width=1,
+                border_color=BG_SIDE,
+                command=lambda n=name: self._show(n),
+            )
+            btn.grid(row=i, column=0, sticky="ew", padx=12, pady=3)
+            self._nav_buttons[name] = btn
+
+        foot = ctk.CTkFrame(side, fg_color="transparent")
+        foot.grid(row=8, column=0, sticky="sew", padx=16, pady=16)
+        self._link = ctk.CTkLabel(foot, text="LINK: IDLE", font=mono(9), text_color=TEXT_DIM)
+        self._link.pack(anchor="w")
+        ctk.CTkLabel(foot, text="v2.1.6  ·  GUI/CYBER", font=mono(9), text_color=TEXT_DIM).pack(
+            anchor="w", pady=(4, 0)
+        )
 
     def _build_main(self) -> None:
-        main = ctk.CTkFrame(self, fg_color=BG_MAIN, corner_radius=0)
-        main.grid(row=0, column=1, sticky="nsew")
+        main = ctk.CTkFrame(self._shell, fg_color="transparent", corner_radius=0)
+        main.grid(row=0, column=1, sticky="nsew", padx=18, pady=14)
         main.grid_columnconfigure(0, weight=1)
-        main.grid_rowconfigure(1, weight=1)
-
-        self.header = ctk.CTkLabel(
-            main,
-            text="Pack",
-            font=ctk.CTkFont(size=22, weight="bold"),
-            text_color=TEXT,
-            anchor="w",
-        )
-        self.header.grid(row=0, column=0, sticky="ew", padx=28, pady=(24, 8))
+        main.grid_rowconfigure(0, weight=1)
 
         self.content = ctk.CTkFrame(main, fg_color="transparent")
-        self.content.grid(row=1, column=0, sticky="nsew", padx=28, pady=(0, 8))
+        self.content.grid(row=0, column=0, sticky="nsew")
         self.content.grid_columnconfigure(0, weight=1)
         self.content.grid_rowconfigure(0, weight=1)
 
-        self._views["Pack"] = self._make_pack_view(self.content)
-        self._views["Extract"] = self._make_extract_view(self.content)
-        self._views["Detect"] = self._make_detect_view(self.content)
-        self._views["Chat"] = self._make_chat_view(self.content)
+        self._views["Pack"] = self._make_pack()
+        self._views["Extract"] = self._make_extract()
+        self._views["Detect"] = self._make_detect()
+        self._views["Chat"] = self._make_chat()
 
-        log_wrap = ctk.CTkFrame(main, fg_color=BG_PANEL, corner_radius=14, height=160)
-        log_wrap.grid(row=2, column=0, sticky="ew", padx=28, pady=(0, 20))
+        log_wrap = ctk.CTkFrame(
+            main,
+            fg_color=BG_PANEL,
+            corner_radius=12,
+            border_width=1,
+            border_color=CYAN_DEEP,
+            height=150,
+        )
+        log_wrap.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         log_wrap.grid_propagate(False)
         log_wrap.grid_columnconfigure(0, weight=1)
         log_wrap.grid_rowconfigure(1, weight=1)
 
         top = ctk.CTkFrame(log_wrap, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 2))
         ctk.CTkLabel(
-            top, text="Activity", font=ctk.CTkFont(size=13, weight="bold"), text_color=CYAN_SOFT
+            top, text="▸ ACTIVITY STREAM", font=mono(11, "bold"), text_color=CYAN_GLOW
         ).pack(side="left")
+        self._busy_bar = ctk.CTkProgressBar(
+            top, width=120, height=6, progress_color=CYAN_GLOW, fg_color=BG_INPUT
+        )
+        self._busy_bar.set(0)
+        self._busy_bar.pack(side="left", padx=12)
         ctk.CTkButton(
             top,
-            text="Clear",
-            width=70,
-            height=28,
-            fg_color=CYAN_DIM,
+            text="CLR",
+            width=50,
+            height=24,
+            font=mono(10, "bold"),
+            fg_color=CYAN_DEEP,
             hover_color=CYAN,
             command=self._clear_log,
         ).pack(side="right")
 
         self.log = ctk.CTkTextbox(
             log_wrap,
-            font=ctk.CTkFont(family="Consolas", size=12),
-            fg_color=BG_INPUT,
-            text_color=TEXT,
+            font=mono(11),
+            fg_color=BG_VOID,
+            text_color=CYAN_SOFT,
             wrap="word",
+            border_width=0,
         )
-        self.log.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 14))
-        self.log.insert("end", "Ready. Choose a tool from the sidebar.\n")
+        self.log.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 10))
+        self.log.insert("end", "> boot sequence online\n> modules armed — select a tool\n")
         self.log.configure(state="disabled")
 
         self.status = ctk.CTkLabel(
-            main, text="Idle", anchor="w", text_color=TEXT_MUTED, font=ctk.CTkFont(size=12)
+            main, text="STATUS // IDLE", anchor="w", text_color=TEXT_DIM, font=mono(10)
         )
-        self.status.grid(row=3, column=0, sticky="ew", padx=28, pady=(0, 12))
+        self.status.grid(row=2, column=0, sticky="ew", pady=(6, 0))
 
-    # ── views ───────────────────────────────────────────────────────────
-    def _make_pack_view(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        frame.grid_columnconfigure(0, weight=1)
+    # ── shared action button ────────────────────────────────────────────
+    def _action_button(self, master, text: str, command: Callable[[], None]) -> ctk.CTkButton:
+        return ctk.CTkButton(
+            master,
+            text=text,
+            height=42,
+            font=mono(13, "bold"),
+            fg_color=CYAN,
+            hover_color=CYAN_BRIGHT,
+            border_width=1,
+            border_color=CYAN_SOFT,
+            command=command,
+        )
 
-        card = ctk.CTkFrame(frame, fg_color=BG_PANEL, corner_radius=14)
-        card.grid(row=0, column=0, sticky="nsew")
-        card.grid_columnconfigure(0, weight=1)
+    # ── views (consistent ToolScreen shells) ────────────────────────────
+    def _make_pack(self) -> ToolScreen:
+        screen = ToolScreen(
+            self.content,
+            "Pack",
+            "embed payload into a living cover",
+        )
+        body = screen.body
 
-        ctk.CTkLabel(
-            card,
-            text="Embed files into a cover format. The result opens normally and as a ZIP.",
-            text_color=TEXT_MUTED,
-            wraplength=700,
-            justify="left",
-        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 12))
+        self.pack_cover = PathRow(
+            body, "Cover", self._browse_pack_cover, "cover.png / .jpg / .pdf / …",
+            on_change=lambda p: screen.preview.show_path(p),
+        )
+        self.pack_cover.grid(row=0, column=0, sticky="ew", pady=4)
 
-        self.pack_cover = PathRow(card, "Cover file", self._browse_pack_cover, "cover.png / .jpg / .pdf / …")
-        self.pack_cover.grid(row=1, column=0, sticky="ew", padx=18, pady=6)
-
-        payload_box = ctk.CTkFrame(card, fg_color="transparent")
-        payload_box.grid(row=2, column=0, sticky="ew", padx=18, pady=6)
+        payload_box = ctk.CTkFrame(body, fg_color="transparent")
+        payload_box.grid(row=1, column=0, sticky="ew", pady=4)
         payload_box.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(payload_box, text="Payload", width=110, anchor="w", text_color=TEXT_MUTED).grid(
-            row=0, column=0, sticky="nw", padx=(0, 8)
-        )
+        ctk.CTkLabel(
+            payload_box, text="PAYLOAD", width=96, anchor="w", font=mono(10), text_color=TEXT_MUTED
+        ).grid(row=0, column=0, sticky="nw", padx=(0, 8))
         self.payload_list = ctk.CTkTextbox(
-            payload_box, height=90, fg_color=BG_INPUT, text_color=TEXT, wrap="none"
+            payload_box, height=78, fg_color=BG_INPUT, text_color=TEXT, font=mono(10), wrap="none"
         )
         self.payload_list.grid(row=0, column=1, sticky="ew")
-        self.payload_list.insert("end", "No files selected.")
+        self.payload_list.insert("end", "no files selected")
         self.payload_list.configure(state="disabled")
         btns = ctk.CTkFrame(payload_box, fg_color="transparent")
         btns.grid(row=0, column=2, sticky="n", padx=(8, 0))
         ctk.CTkButton(
-            btns, text="Add", width=90, height=32, fg_color=CYAN_DIM, hover_color=CYAN, command=self._add_payload
+            btns, text="ADD", width=80, height=28, font=mono(10, "bold"),
+            fg_color=CYAN_DEEP, hover_color=CYAN, command=self._add_payload,
         ).pack(pady=(0, 6))
         ctk.CTkButton(
-            btns, text="Clear", width=90, height=32, fg_color=CYAN_DIM, hover_color=CYAN, command=self._clear_payload
+            btns, text="CLR", width=80, height=28, font=mono(10, "bold"),
+            fg_color=CYAN_DEEP, hover_color=CYAN, command=self._clear_payload,
         ).pack()
 
-        self.pack_output = PathRow(card, "Output", self._browse_pack_output, "output.png")
-        self.pack_output.grid(row=3, column=0, sticky="ew", padx=18, pady=6)
+        self.pack_output = PathRow(body, "Output", self._browse_pack_output, "output.png")
+        self.pack_output.grid(row=2, column=0, sticky="ew", pady=4)
 
-        self.pack_crypto = EncryptionPanel(card)
-        self.pack_crypto.grid(row=4, column=0, sticky="ew", padx=18, pady=(10, 8))
+        self.pack_crypto = EncryptionPanel(body)
+        self.pack_crypto.grid(row=3, column=0, sticky="ew", pady=(8, 6))
 
-        ctk.CTkButton(
-            card,
-            text="Pack files",
-            height=44,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=self._do_pack,
-        ).grid(row=5, column=0, sticky="ew", padx=18, pady=(8, 18))
-        return frame
+        self._action_button(body, "⚡  PACK FILES", self._do_pack).grid(
+            row=4, column=0, sticky="ew", pady=(8, 4)
+        )
+        return screen
 
-    def _make_extract_view(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        frame.grid_columnconfigure(0, weight=1)
+    def _make_extract(self) -> ToolScreen:
+        screen = ToolScreen(
+            self.content,
+            "Extract",
+            "pull hidden members from a polyglot",
+        )
+        body = screen.body
+        self.extract_input = PathRow(
+            body, "Polyglot", self._browse_extract_input, "polyglot.png",
+            on_change=lambda p: screen.preview.show_path(p),
+        )
+        self.extract_input.grid(row=0, column=0, sticky="ew", pady=4)
+        self.extract_output = PathRow(
+            body, "Out dir", self._browse_extract_dir, "optional — defaults beside input"
+        )
+        self.extract_output.grid(row=1, column=0, sticky="ew", pady=4)
+        self.extract_crypto = EncryptionPanel(body)
+        self.extract_crypto.grid(row=2, column=0, sticky="ew", pady=(8, 6))
+        self._action_button(body, "⚡  EXTRACT FILES", self._do_extract).grid(
+            row=3, column=0, sticky="ew", pady=(8, 4)
+        )
+        screen.preview.meta.configure(text="NO SIGNAL  //  await polyglot file")
+        return screen
 
-        card = ctk.CTkFrame(frame, fg_color=BG_PANEL, corner_radius=14)
-        card.grid(row=0, column=0, sticky="nsew")
-        card.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            card,
-            text="Pull hidden ZIP members out of a polyglot cover file.",
-            text_color=TEXT_MUTED,
-            wraplength=700,
-            justify="left",
-        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 12))
-
-        self.extract_input = PathRow(card, "Polyglot", self._browse_extract_input, "polyglot.png")
-        self.extract_input.grid(row=1, column=0, sticky="ew", padx=18, pady=6)
-        self.extract_output = PathRow(card, "Output dir", self._browse_extract_dir, "optional — defaults beside input")
-        self.extract_output.grid(row=2, column=0, sticky="ew", padx=18, pady=6)
-
-        self.extract_crypto = EncryptionPanel(card)
-        self.extract_crypto.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 8))
-
-        ctk.CTkButton(
-            card,
-            text="Extract files",
-            height=44,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=self._do_extract,
-        ).grid(row=4, column=0, sticky="ew", padx=18, pady=(8, 18))
-        return frame
-
-    def _make_detect_view(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        frame.grid_columnconfigure(0, weight=1)
-
-        card = ctk.CTkFrame(frame, fg_color=BG_PANEL, corner_radius=14)
-        card.grid(row=0, column=0, sticky="nsew")
-        card.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            card,
-            text="Scan a single file — or an entire folder — for embedded ZIP signatures.",
-            text_color=TEXT_MUTED,
-            wraplength=700,
-            justify="left",
-        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 12))
-
+    def _make_detect(self) -> ToolScreen:
+        screen = ToolScreen(
+            self.content,
+            "Detect",
+            "scan for embedded ZIP signatures",
+        )
+        body = screen.body
         self.detect_target = PathRow(
-            card, "Target", self._browse_detect_target, "file to analyze (leave empty to scan a folder)"
+            body, "Target", self._browse_detect_target, "file to analyze",
+            on_change=lambda p: screen.preview.show_path(p),
         )
-        self.detect_target.grid(row=1, column=0, sticky="ew", padx=18, pady=6)
+        self.detect_target.grid(row=0, column=0, sticky="ew", pady=4)
         self.detect_folder = PathRow(
-            card, "Folder scan", self._browse_detect_folder, "scan all supported files in this folder"
+            body, "Folder", self._browse_detect_folder, "scan all supported files here"
         )
-        self.detect_folder.grid(row=2, column=0, sticky="ew", padx=18, pady=6)
+        self.detect_folder.grid(row=1, column=0, sticky="ew", pady=4)
 
-        actions = ctk.CTkFrame(card, fg_color="transparent")
-        actions.grid(row=3, column=0, sticky="ew", padx=18, pady=(12, 18))
+        actions = ctk.CTkFrame(body, fg_color="transparent")
+        actions.grid(row=2, column=0, sticky="ew", pady=(12, 4))
         actions.grid_columnconfigure((0, 1), weight=1)
+        self._action_button(actions, "⚡  DETECT FILE", self._do_detect_file).grid(
+            row=0, column=0, sticky="ew", padx=(0, 6)
+        )
         ctk.CTkButton(
             actions,
-            text="Detect file",
-            height=44,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=self._do_detect_file,
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        ctk.CTkButton(
-            actions,
-            text="Scan folder",
-            height=44,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            fg_color=CYAN_DIM,
+            text="⚡  SCAN FOLDER",
+            height=42,
+            font=mono(13, "bold"),
+            fg_color=CYAN_DEEP,
             hover_color=CYAN,
+            border_width=1,
+            border_color=CYAN_DIM,
             command=self._do_detect_folder,
-        ).grid(row=0, column=1, sticky="ew", padx=(8, 0))
-        return frame
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-    def _make_chat_view(self, parent: ctk.CTkFrame) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
-        frame.grid_columnconfigure(0, weight=1)
-
-        card = ctk.CTkFrame(frame, fg_color=BG_PANEL, corner_radius=14)
-        card.grid(row=0, column=0, sticky="nsew")
-        card.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            card,
-            text="Hidden chat logs stored inside any supported cover format.",
-            text_color=TEXT_MUTED,
-            wraplength=700,
+        tip = ctk.CTkLabel(
+            body,
+            text="tip // preview mirrors the selected target so you can confirm the cover still reads as itself",
+            font=mono(9),
+            text_color=TEXT_DIM,
+            wraplength=420,
             justify="left",
-        ).grid(row=0, column=0, sticky="w", padx=16, pady=(12, 6))
+            anchor="w",
+        )
+        tip.grid(row=3, column=0, sticky="ew", pady=(10, 4))
+        return screen
+
+    def _make_chat(self) -> ToolScreen:
+        screen = ToolScreen(
+            self.content,
+            "Chat",
+            "hidden logs inside any supported cover",
+        )
+        body = screen.body
 
         self.chat_action = ctk.CTkSegmentedButton(
-            card,
+            body,
             values=["Create", "Add", "Read", "Export"],
-            height=32,
+            height=30,
+            font=mono(10),
+            selected_color=CYAN,
+            selected_hover_color=CYAN_BRIGHT,
+            unselected_color=BG_INPUT,
+            unselected_hover_color=CYAN_DEEP,
+            command=self._on_chat_mode,
         )
         self.chat_action.set("Create")
-        self.chat_action.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self.chat_action.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
-        self.chat_cover = PathRow(card, "Cover", self._browse_chat_cover, "cover image / file")
-        self.chat_cover.grid(row=2, column=0, sticky="ew", padx=16, pady=3)
-        self.chat_file = PathRow(card, "Chat file", self._browse_chat_file, "existing hidden chat")
-        self.chat_file.grid(row=3, column=0, sticky="ew", padx=16, pady=3)
-        self.chat_output = PathRow(card, "Output", self._browse_chat_output, "output path")
-        self.chat_output.grid(row=4, column=0, sticky="ew", padx=16, pady=3)
+        self.chat_cover = PathRow(
+            body, "Cover", self._browse_chat_cover, "cover image / file",
+            on_change=self._chat_preview_from_cover,
+        )
+        self.chat_cover.grid(row=1, column=0, sticky="ew", pady=3)
+        self.chat_file = PathRow(
+            body, "Chat", self._browse_chat_file, "existing hidden chat",
+            on_change=self._chat_preview_from_file,
+        )
+        self.chat_file.grid(row=2, column=0, sticky="ew", pady=3)
+        self.chat_output = PathRow(body, "Output", self._browse_chat_output, "output path")
+        self.chat_output.grid(row=3, column=0, sticky="ew", pady=3)
 
-        meta = ctk.CTkFrame(card, fg_color="transparent")
-        meta.grid(row=5, column=0, sticky="ew", padx=16, pady=3)
+        meta = ctk.CTkFrame(body, fg_color="transparent")
+        meta.grid(row=4, column=0, sticky="ew", pady=3)
         meta.grid_columnconfigure(1, weight=1)
         meta.grid_columnconfigure(3, weight=1)
-
-        ctk.CTkLabel(meta, text="Title", width=70, anchor="w", text_color=TEXT_MUTED).grid(
+        ctk.CTkLabel(meta, text="TITLE", width=70, anchor="w", font=mono(10), text_color=TEXT_MUTED).grid(
             row=0, column=0, sticky="w", padx=(0, 6)
         )
-        self.chat_title = ctk.CTkEntry(meta, placeholder_text="Chat Log", height=32, fg_color=BG_INPUT)
-        self.chat_title.grid(row=0, column=1, sticky="ew", padx=(0, 12))
-        ctk.CTkLabel(meta, text="Sender", width=70, anchor="w", text_color=TEXT_MUTED).grid(
+        self.chat_title = ctk.CTkEntry(meta, placeholder_text="Chat Log", height=30, fg_color=BG_INPUT, font=mono(11))
+        self.chat_title.grid(row=0, column=1, sticky="ew", padx=(0, 10))
+        ctk.CTkLabel(meta, text="SENDER", width=70, anchor="w", font=mono(10), text_color=TEXT_MUTED).grid(
             row=0, column=2, sticky="w", padx=(0, 6)
         )
-        self.chat_sender = ctk.CTkEntry(meta, placeholder_text="Alice", height=32, fg_color=BG_INPUT)
+        self.chat_sender = ctk.CTkEntry(meta, placeholder_text="Alice", height=30, fg_color=BG_INPUT, font=mono(11))
         self.chat_sender.grid(row=0, column=3, sticky="ew")
 
-        ctk.CTkLabel(meta, text="Message", width=70, anchor="w", text_color=TEXT_MUTED).grid(
+        ctk.CTkLabel(meta, text="MSG", width=70, anchor="w", font=mono(10), text_color=TEXT_MUTED).grid(
             row=1, column=0, sticky="nw", padx=(0, 6), pady=(6, 0)
         )
-        self.chat_message = ctk.CTkTextbox(meta, height=48, fg_color=BG_INPUT, text_color=TEXT)
+        self.chat_message = ctk.CTkTextbox(meta, height=44, fg_color=BG_INPUT, text_color=TEXT, font=mono(11))
         self.chat_message.grid(row=1, column=1, columnspan=3, sticky="ew", pady=(6, 0))
 
-        fmt = ctk.CTkFrame(card, fg_color="transparent")
-        fmt.grid(row=6, column=0, sticky="ew", padx=16, pady=4)
-        ctk.CTkLabel(fmt, text="Read format", width=110, anchor="w", text_color=TEXT_MUTED).pack(
+        fmt = ctk.CTkFrame(body, fg_color="transparent")
+        fmt.grid(row=5, column=0, sticky="ew", pady=4)
+        ctk.CTkLabel(fmt, text="READ FMT", width=96, anchor="w", font=mono(10), text_color=TEXT_MUTED).pack(
             side="left", padx=(0, 8)
         )
         self.chat_format = ctk.CTkOptionMenu(
-            fmt, values=["terminal", "json", "html"], width=140, height=30
+            fmt, values=["terminal", "json", "html"], width=140, height=28, font=mono(10),
+            fg_color=CYAN_DEEP, button_color=CYAN, button_hover_color=CYAN_BRIGHT,
         )
         self.chat_format.set("terminal")
         self.chat_format.pack(side="left")
 
-        self.chat_crypto = EncryptionPanel(card)
-        self.chat_crypto.grid(row=7, column=0, sticky="ew", padx=16, pady=(6, 4))
+        self.chat_crypto = EncryptionPanel(body)
+        self.chat_crypto.grid(row=6, column=0, sticky="ew", pady=(6, 4))
+        self._action_button(body, "⚡  RUN CHAT ACTION", self._do_chat).grid(
+            row=7, column=0, sticky="ew", pady=(6, 2)
+        )
+        self._chat_screen = screen
+        return screen
 
-        ctk.CTkButton(
-            card,
-            text="Run chat action",
-            height=40,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            command=self._do_chat,
-        ).grid(row=8, column=0, sticky="ew", padx=16, pady=(4, 14))
-        return frame
+    def _on_chat_mode(self, value: str) -> None:
+        # Prefer the most relevant preview source for the mode.
+        if value in ("Add", "Read", "Export"):
+            self._chat_preview_from_file(self.chat_file.get())
+        else:
+            self._chat_preview_from_cover(self.chat_cover.get())
 
-    # ── navigation ──────────────────────────────────────────────────────
+    def _chat_preview_from_cover(self, path: str) -> None:
+        if self.chat_action.get() == "Create" or not self.chat_file.get():
+            self._chat_screen.preview.show_path(path)
+
+    def _chat_preview_from_file(self, path: str) -> None:
+        if self.chat_action.get() != "Create":
+            self._chat_screen.preview.show_path(path)
+        elif path:
+            self._chat_screen.preview.show_path(path)
+
+    # ── navigation / animation ──────────────────────────────────────────
     def _show(self, name: str) -> None:
-        self.header.configure(text=name)
         for key, view in self._views.items():
             if key == name:
                 view.grid(row=0, column=0, sticky="nsew")
@@ -587,9 +957,59 @@ class PolyZipApp(ctk.CTk):
                 view.grid_forget()
         for key, btn in self._nav_buttons.items():
             if key == name:
-                btn.configure(fg_color=CYAN, hover_color=CYAN_BRIGHT, text_color="#F0FDFF")
+                btn.configure(
+                    fg_color=CYAN_DIM,
+                    hover_color=CYAN,
+                    text_color=CYAN_SOFT,
+                    border_color=CYAN,
+                    text=f"▶ {key.upper()}",
+                )
             else:
-                btn.configure(fg_color="transparent", hover_color=CYAN_DIM, text_color=TEXT)
+                btn.configure(
+                    fg_color="transparent",
+                    hover_color=CYAN_DEEP,
+                    text_color=TEXT,
+                    border_color=BG_SIDE,
+                    text=f"  {key.upper()}",
+                )
+        self._flash_transition(name)
+
+    def _flash_transition(self, name: str) -> None:
+        self._append_log(f"> module::{name.lower()} engaged")
+        self._brand.configure(text_color=CYAN_SOFT)
+
+        def restore() -> None:
+            try:
+                self._brand.configure(text_color=CYAN_GLOW)
+            except tk.TclError:
+                pass
+
+        self.after(220, restore)
+
+    def _boot_sequence(self) -> None:
+        frames = ["POLYZIP", "P0LYZ1P", "POLYZIP", "PØLYZIP", "POLYZIP"]
+        self._brand.configure(text=frames[self._boot_i % len(frames)])
+        self._boot_i += 1
+        if self._boot_i < 10:
+            self.after(90, self._boot_sequence)
+        else:
+            self._brand.configure(text="POLYZIP")
+
+    def _pulse_status(self) -> None:
+        try:
+            if self._busy:
+                self._status_pulse = (self._status_pulse + 1) % 4
+                dots = "." * (self._status_pulse + 1)
+                self.status.configure(text=f"STATUS // RUNNING{dots}", text_color=CYAN_GLOW)
+                self._link.configure(text="LINK: ACTIVE", text_color=SUCCESS)
+                val = self._busy_bar.get()
+                self._busy_bar.set(0.15 if val > 0.9 else val + 0.07)
+            else:
+                self._busy_bar.set(0)
+                self._link.configure(text="LINK: IDLE", text_color=TEXT_DIM)
+        except tk.TclError:
+            return
+        self.after(280, self._pulse_status)
 
     # ── file pickers ────────────────────────────────────────────────────
     def _browse_pack_cover(self) -> None:
@@ -622,7 +1042,7 @@ class PolyZipApp(ctk.CTk):
         self.payload_list.configure(state="normal")
         self.payload_list.delete("1.0", "end")
         if not self._payload_files:
-            self.payload_list.insert("end", "No files selected.")
+            self.payload_list.insert("end", "no files selected")
         else:
             self.payload_list.insert("end", "\n".join(self._payload_files))
         self.payload_list.configure(state="disabled")
@@ -677,6 +1097,7 @@ class PolyZipApp(ctk.CTk):
         except ValueError as exc:
             messagebox.showwarning("Pack", str(exc))
             return
+        self._pending_preview_refresh = ("Pack", out)
         self._start(["pack", cover, *self._payload_files, out, *crypto])
 
     def _do_extract(self) -> None:
@@ -694,6 +1115,7 @@ class PolyZipApp(ctk.CTk):
         if out:
             args.append(out)
         args.extend(crypto)
+        self._pending_preview_refresh = ("Extract", src)
         self._start(args)
 
     def _do_detect_file(self) -> None:
@@ -701,6 +1123,7 @@ class PolyZipApp(ctk.CTk):
         if not target:
             messagebox.showwarning("Detect", "Select a file to analyze.")
             return
+        self._pending_preview_refresh = ("Detect", target)
         self._start(["detect", target], cwd=os.path.dirname(target) or SCRIPT_DIR)
 
     def _do_detect_folder(self) -> None:
@@ -708,6 +1131,7 @@ class PolyZipApp(ctk.CTk):
         if not folder:
             messagebox.showwarning("Detect", "Select a folder to scan.")
             return
+        self._pending_preview_refresh = None
         self._start(["detect"], cwd=folder)
 
     def _do_chat(self) -> None:
@@ -729,6 +1153,7 @@ class PolyZipApp(ctk.CTk):
             if title:
                 args.append(title)
             args.extend(crypto)
+            self._pending_preview_refresh = ("Chat", out)
         elif action == "add":
             chat = self.chat_file.get()
             sender = self.chat_sender.get().strip()
@@ -741,19 +1166,22 @@ class PolyZipApp(ctk.CTk):
             if out:
                 args.append(out)
             args.extend(crypto)
+            self._pending_preview_refresh = ("Chat", out or chat)
         elif action == "read":
             chat = self.chat_file.get()
             if not chat:
                 messagebox.showwarning("Chat", "Select a chat file to read.")
                 return
             args = ["chat", "read", chat, f"--format={self.chat_format.get()}", *crypto]
-        else:  # export
+            self._pending_preview_refresh = ("Chat", chat)
+        else:
             chat = self.chat_file.get()
             out = self.chat_output.get()
             if not chat or not out:
                 messagebox.showwarning("Chat", "Chat file and output are required for Export.")
                 return
             args = ["chat", "export", chat, out, *crypto]
+            self._pending_preview_refresh = ("Chat", chat)
 
         self._start(args)
 
@@ -765,19 +1193,13 @@ class PolyZipApp(ctk.CTk):
             messagebox.showerror("PolyZip", f"Missing poly.py at:\n{POLY_SCRIPT}")
             return
         self._busy = True
-        self.status.configure(text="Running…", text_color=CYAN_BRIGHT)
+        self.status.configure(text="STATUS // RUNNING", text_color=CYAN_GLOW)
         self._append_log(f"$ poly.py {' '.join(self._redact(args))}")
         self._runner.run(args, cwd=cwd)
 
     @staticmethod
     def _redact(args: list[str]) -> list[str]:
-        out = []
-        for a in args:
-            if a.startswith("--password="):
-                out.append("--password=***")
-            else:
-                out.append(a)
-        return out
+        return ["--password=***" if a.startswith("--password=") else a for a in args]
 
     # ── logging ─────────────────────────────────────────────────────────
     def _enqueue_line(self, line: str) -> None:
@@ -796,14 +1218,29 @@ class PolyZipApp(ctk.CTk):
                     code = int(payload)
                     self._busy = False
                     if code == 0:
-                        self.status.configure(text="Done", text_color=SUCCESS)
-                        self._append_log("[✓] Finished successfully")
+                        self.status.configure(text="STATUS // DONE", text_color=SUCCESS)
+                        self._append_log("[✓] operation complete")
+                        self._refresh_after_success()
                     else:
-                        self.status.configure(text=f"Exit {code}", text_color=DANGER)
-                        self._append_log(f"[!] Process exited with code {code}")
+                        self.status.configure(text=f"STATUS // EXIT {code}", text_color=DANGER)
+                        self._append_log(f"[!] process exited with code {code}")
         except queue.Empty:
             pass
         self.after(80, self._drain_queue)
+
+    def _refresh_after_success(self) -> None:
+        pending = getattr(self, "_pending_preview_refresh", None)
+        self._pending_preview_refresh = None
+        if not pending:
+            return
+        view, path = pending
+        screen = self._views.get(view)
+        if screen and path and os.path.isfile(path):
+            # Force reload so packed polyglot preview updates in place.
+            screen.preview._path = None
+            screen.preview.show_path(path)
+            screen.preview.flash_ok()
+            self._append_log(f"> preview refreshed ← {os.path.basename(path)}")
 
     def _append_log(self, text: str) -> None:
         self.log.configure(state="normal")
@@ -823,18 +1260,7 @@ def main() -> None:
         ctk.set_default_color_theme(THEME_PATH)
     else:
         ctk.set_default_color_theme("dark-blue")
-
     app = PolyZipApp()
-    # Prefer a crisp default font where available; fall back silently.
-    try:
-        if platform.system() == "Darwin":
-            app.option_add("*Font", "SF Pro Text 12")
-        elif platform.system() == "Windows":
-            app.option_add("*Font", "Segoe UI 11")
-        else:
-            app.option_add("*Font", "Ubuntu 11")
-    except tk.TclError:
-        pass
     app.mainloop()
 
 

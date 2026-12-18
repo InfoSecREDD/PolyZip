@@ -57,7 +57,12 @@ chmod +x poly.py
 
 ## GUI (Windows / macOS / Linux)
 
-PolyZip includes a modern desktop GUI built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter). It covers **Pack**, **Extract**, **Detect**, and **Chat**, with optional password or key-file encryption, and streams CLI output into an activity log.
+PolyZip includes a cyber-styled desktop GUI built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter). Every tool screen shares the same layout — **controls on the left, live cover preview on the right, activity stream below** — so Pack / Extract / Detect / Chat stay easy to navigate.
+
+- Dark cyan HUD chrome with animated grid backdrop, scanlines, and pulsing borders
+- Live **cover / polyglot previews** (image thumbnails or format badges) so you can confirm the cover still looks right after packing
+- Optional password or key-file encryption on every workflow
+- Streams `poly.py` output into the activity feed
 
 ### GUI setup
 
