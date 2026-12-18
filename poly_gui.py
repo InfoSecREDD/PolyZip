@@ -351,40 +351,49 @@ class EncryptionPanel(ctk.CTkFrame):
 
 
 class CoverPreview(ctk.CTkFrame):
-    """Live cover / polyglot preview with cyber frame + metadata."""
+    """Live cover / polyglot preview — identical widget on every tool screen."""
 
-    PREVIEW_W = 320
-    PREVIEW_H = 260
+    PREVIEW_W = 340
+    PREVIEW_H = 280
 
-    def __init__(self, master, caption: str = "COVER PREVIEW", **kwargs):
+    def __init__(self, master, caption: str = "COVER SIGNAL", **kwargs):
         super().__init__(
             master,
             fg_color=BG_PREVIEW,
             corner_radius=12,
             border_width=1,
             border_color=CYAN_DIM,
+            width=self.PREVIEW_W + 28,
             **kwargs,
         )
+        self.grid_propagate(False)
         self._path: Optional[str] = None
-        self._photo: Optional[ImageTk.PhotoImage] = None
+        self._pil: Optional[Image.Image] = None
         self._ctk_image: Optional[ctk.CTkImage] = None
-        self._scan_job: Optional[str] = None
+        self._photo: Optional[ImageTk.PhotoImage] = None
         self._scan_y = 0
+        self._has_image = False
 
         ctk.CTkLabel(
             self, text=f"◈ {caption}", font=mono(11, "bold"), text_color=CYAN_GLOW, anchor="w"
         ).pack(fill="x", padx=12, pady=(10, 4))
 
+        stage_wrap = ctk.CTkFrame(
+            self, fg_color=BG_VOID, corner_radius=8, border_width=1, border_color=CYAN_DEEP,
+            width=self.PREVIEW_W, height=self.PREVIEW_H,
+        )
+        stage_wrap.pack(padx=12, pady=(0, 8))
+        stage_wrap.pack_propagate(False)
+
         self.stage = tk.Canvas(
-            self,
+            stage_wrap,
             width=self.PREVIEW_W,
             height=self.PREVIEW_H,
             bg=BG_VOID,
-            highlightthickness=1,
-            highlightbackground=CYAN_DEEP,
+            highlightthickness=0,
             bd=0,
         )
-        self.stage.pack(padx=12, pady=(0, 8))
+        self.stage.pack(fill="both", expand=True)
 
         self.meta = ctk.CTkLabel(
             self,
@@ -393,6 +402,7 @@ class CoverPreview(ctk.CTkFrame):
             text_color=TEXT_DIM,
             anchor="w",
             justify="left",
+            wraplength=self.PREVIEW_W,
         )
         self.meta.pack(fill="x", padx=12, pady=(0, 12))
         self.clear()
@@ -400,32 +410,25 @@ class CoverPreview(ctk.CTkFrame):
 
     def clear(self, message: str = "NO SIGNAL  //  await cover file") -> None:
         self._path = None
-        self._photo = None
+        self._pil = None
         self._ctk_image = None
+        self._photo = None
+        self._has_image = False
         self.stage.delete("all")
         self._draw_empty()
         self.meta.configure(text=message, text_color=TEXT_DIM)
 
     def _draw_empty(self) -> None:
         w, h = self.PREVIEW_W, self.PREVIEW_H
-        self.stage.create_rectangle(0, 0, w, h, fill=BG_VOID, outline="")
+        self.stage.configure(bg=BG_VOID)
+        self.stage.delete("all")
         for i in range(0, w, 16):
             self.stage.create_line(i, 0, i, h, fill="#0A1820")
         for i in range(0, h, 16):
             self.stage.create_line(0, i, w, i, fill="#0A1820")
+        self.stage.create_text(w // 2, h // 2 - 8, text="∅", fill=CYAN_DIM, font=("Courier New", 36))
         self.stage.create_text(
-            w // 2,
-            h // 2 - 8,
-            text="∅",
-            fill=CYAN_DIM,
-            font=("Courier New", 36),
-        )
-        self.stage.create_text(
-            w // 2,
-            h // 2 + 28,
-            text="AWAITING INPUT",
-            fill=TEXT_DIM,
-            font=("Courier New", 10),
+            w // 2, h // 2 + 28, text="AWAITING COVER", fill=TEXT_DIM, font=("Courier New", 10)
         )
 
     def _animate_scan(self) -> None:
@@ -437,23 +440,23 @@ class CoverPreview(ctk.CTkFrame):
         self.stage.delete("scan")
         y = self._scan_y % (self.PREVIEW_H + 20) - 10
         self.stage.create_line(0, y, self.PREVIEW_W, y, fill=CYAN_DIM, tags="scan")
-        self.stage.create_rectangle(
-            0, y, self.PREVIEW_W, y + 8, fill="#0A2A34", outline="", stipple="gray50", tags="scan"
-        )
         self._scan_y += 4
         self.after(45, self._animate_scan)
 
-    def show_path(self, path: str) -> None:
+    def show_path(self, path: str, *, force: bool = False) -> None:
         path = (path or "").strip()
         if not path:
             self.clear()
             return
-        if path == self._path and self._photo is not None:
+        if not force and path == self._path and self._has_image:
             return
         self._path = path
         if not os.path.isfile(path):
-            self.clear(f"MISSING  //  {os.path.basename(path)}")
+            self._has_image = False
+            self._ctk_image = None
+            self._photo = None
             self._draw_badge("?", "FILE NOT FOUND", path)
+            self.meta.configure(text=f"MISSING  //  {os.path.basename(path)}", text_color=DANGER)
             return
 
         ext = os.path.splitext(path)[1].lower()
@@ -475,51 +478,61 @@ class CoverPreview(ctk.CTkFrame):
         label = ext.lstrip(".").upper() or "BIN"
         self._draw_badge(label, "NON-IMAGE COVER", path)
         self.meta.configure(
-            text=f"{name}\n{human_size(size)}  ·  {label}  ·  preview = format badge",
+            text=f"{name}\n{human_size(size)}  ·  {label}  ·  format badge",
             text_color=TEXT_MUTED,
         )
 
-    def _show_image(self, path: str, name: str, size: int, ext: str) -> None:
-        img = Image.open(path)
+    def _compose_letterbox(self, img: Image.Image) -> Image.Image:
         img = img.convert("RGBA")
         iw, ih = img.size
         scale = min(self.PREVIEW_W / iw, self.PREVIEW_H / ih, 1.0)
         nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))
         img = img.resize((nw, nh), Image.Resampling.LANCZOS)
-
-        # letterbox onto void with cyan frame
         canvas_img = Image.new("RGBA", (self.PREVIEW_W, self.PREVIEW_H), (5, 10, 14, 255))
         ox, oy = (self.PREVIEW_W - nw) // 2, (self.PREVIEW_H - nh) // 2
-        canvas_img.paste(img, (ox, oy), img if img.mode == "RGBA" else None)
+        canvas_img.paste(img, (ox, oy), img)
         draw = ImageDraw.Draw(canvas_img)
-        draw.rectangle([0, 0, self.PREVIEW_W - 1, self.PREVIEW_H - 1], outline=(14, 116, 144, 180))
-        draw.rectangle([2, 2, self.PREVIEW_W - 3, self.PREVIEW_H - 3], outline=(6, 182, 212, 60))
+        draw.rectangle([0, 0, self.PREVIEW_W - 1, self.PREVIEW_H - 1], outline=(14, 116, 144, 200))
+        draw.rectangle([2, 2, self.PREVIEW_W - 3, self.PREVIEW_H - 3], outline=(6, 182, 212, 80))
+        return canvas_img
 
-        self._photo = ImageTk.PhotoImage(canvas_img)
+    def _show_image(self, path: str, name: str, size: int, ext: str) -> None:
+        raw = Image.open(path)
+        iw, ih = raw.size
+        composed = self._compose_letterbox(raw)
+        self._pil = composed
+        self._photo = ImageTk.PhotoImage(composed)
         self.stage.delete("all")
-        self.stage.create_image(0, 0, anchor="nw", image=self._photo)
+        self.stage.create_image(0, 0, anchor="nw", image=self._photo, tags="cover")
+        self._has_image = True
         self.meta.configure(
             text=f"{name}\n{iw}×{ih}px  ·  {human_size(size)}  ·  {ext.lstrip('.').upper()}",
             text_color=CYAN_SOFT,
         )
 
     def _draw_badge(self, code: str, subtitle: str, path: str) -> None:
+        self._has_image = False
+        self._ctk_image = None
+        self._photo = None
         w, h = self.PREVIEW_W, self.PREVIEW_H
         self.stage.delete("all")
-        self.stage.create_rectangle(0, 0, w, h, fill=BG_VOID, outline="")
+        self.stage.configure(bg=BG_VOID)
         for i in range(0, w, 20):
             self.stage.create_line(i, 0, i, h, fill="#0A1820")
         for i in range(0, h, 20):
             self.stage.create_line(0, i, w, i, fill="#0A1820")
         self.stage.create_rectangle(40, 70, w - 40, h - 70, outline=CYAN, width=2)
-        self.stage.create_text(w // 2, h // 2 - 18, text=code[:8], fill=CYAN_GLOW, font=("Courier New", 28, "bold"))
-        self.stage.create_text(w // 2, h // 2 + 18, text=subtitle, fill=TEXT_MUTED, font=("Courier New", 9))
+        self.stage.create_text(
+            w // 2, h // 2 - 18, text=code[:8], fill=CYAN_GLOW, font=("Courier New", 28, "bold")
+        )
+        self.stage.create_text(
+            w // 2, h // 2 + 18, text=subtitle, fill=TEXT_MUTED, font=("Courier New", 9)
+        )
         self.stage.create_text(
             w // 2, h - 28, text=os.path.basename(path)[:40], fill=TEXT_DIM, font=("Courier New", 8)
         )
 
     def flash_ok(self) -> None:
-        """Brief success border flash after a successful pack/extract."""
         self.configure(border_color=SUCCESS)
 
         def restore() -> None:
@@ -532,12 +545,14 @@ class CoverPreview(ctk.CTkFrame):
 
 
 class ToolScreen(ctk.CTkFrame):
-    """Shared layout: left controls + right preview. Keeps every tool familiar."""
+    """Shared layout used by every module: scrollable controls + fixed cover preview."""
+
+    PREVIEW_COL_W = 380
 
     def __init__(self, master, title: str, blurb: str, **kwargs):
         super().__init__(master, fg_color="transparent", **kwargs)
-        self.grid_columnconfigure(0, weight=3)
-        self.grid_columnconfigure(1, weight=2)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=0, minsize=self.PREVIEW_COL_W)
         self.grid_rowconfigure(1, weight=1)
 
         head = ctk.CTkFrame(self, fg_color="transparent")
@@ -551,12 +566,17 @@ class ToolScreen(ctk.CTkFrame):
 
         self.controls = GlowCard(self, title="CONTROLS")
         self.controls.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
-        self.body = ctk.CTkFrame(self.controls, fg_color="transparent")
-        self.body.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        # Scrollable body keeps Pack/Chat from crushing the shared preview column.
+        self.body = ctk.CTkScrollableFrame(
+            self.controls, fg_color="transparent", corner_radius=0
+        )
+        self.body.pack(fill="both", expand=True, padx=8, pady=(0, 10))
         self.body.grid_columnconfigure(0, weight=1)
 
         self.preview_card = GlowCard(self, title="PREVIEW")
         self.preview_card.grid(row=1, column=1, sticky="nsew")
+        self.preview_card.grid_propagate(False)
+        self.preview_card.configure(width=self.PREVIEW_COL_W)
         self.preview = CoverPreview(self.preview_card, caption="COVER SIGNAL")
         self.preview.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -745,8 +765,11 @@ class PolyZipApp(ctk.CTk):
         body = screen.body
 
         self.pack_cover = PathRow(
-            body, "Cover", self._browse_pack_cover, "cover.png / .jpg / .pdf / …",
-            on_change=lambda p: screen.preview.show_path(p),
+            body,
+            "Cover",
+            self._browse_pack_cover,
+            "cover.png / .jpg / .pdf / …",
+            on_change=lambda p: self._set_preview("Pack", p),
         )
         self.pack_cover.grid(row=0, column=0, sticky="ew", pady=4)
 
@@ -792,8 +815,11 @@ class PolyZipApp(ctk.CTk):
         )
         body = screen.body
         self.extract_input = PathRow(
-            body, "Polyglot", self._browse_extract_input, "polyglot.png",
-            on_change=lambda p: screen.preview.show_path(p),
+            body,
+            "Polyglot",
+            self._browse_extract_input,
+            "polyglot.png",
+            on_change=lambda p: self._set_preview("Extract", p),
         )
         self.extract_input.grid(row=0, column=0, sticky="ew", pady=4)
         self.extract_output = PathRow(
@@ -816,8 +842,11 @@ class PolyZipApp(ctk.CTk):
         )
         body = screen.body
         self.detect_target = PathRow(
-            body, "Target", self._browse_detect_target, "file to analyze",
-            on_change=lambda p: screen.preview.show_path(p),
+            body,
+            "Target",
+            self._browse_detect_target,
+            "file to analyze",
+            on_change=lambda p: self._set_preview("Detect", p),
         )
         self.detect_target.grid(row=0, column=0, sticky="ew", pady=4)
         self.detect_folder = PathRow(
@@ -878,13 +907,19 @@ class PolyZipApp(ctk.CTk):
         self.chat_action.grid(row=0, column=0, sticky="ew", pady=(0, 6))
 
         self.chat_cover = PathRow(
-            body, "Cover", self._browse_chat_cover, "cover image / file",
-            on_change=self._chat_preview_from_cover,
+            body,
+            "Cover",
+            self._browse_chat_cover,
+            "cover image / file",
+            on_change=lambda p: self._chat_update_preview(),
         )
         self.chat_cover.grid(row=1, column=0, sticky="ew", pady=3)
         self.chat_file = PathRow(
-            body, "Chat", self._browse_chat_file, "existing hidden chat",
-            on_change=self._chat_preview_from_file,
+            body,
+            "Chat",
+            self._browse_chat_file,
+            "existing hidden chat",
+            on_change=lambda p: self._chat_update_preview(),
         )
         self.chat_file.grid(row=2, column=0, sticky="ew", pady=3)
         self.chat_output = PathRow(body, "Output", self._browse_chat_output, "output path")
@@ -931,22 +966,36 @@ class PolyZipApp(ctk.CTk):
         self._chat_screen = screen
         return screen
 
+    def _set_preview(self, view: str, path: str, *, force: bool = False) -> None:
+        """Same preview hook used by Pack / Extract / Detect / Chat."""
+        screen = self._views.get(view)
+        if screen is None:
+            return
+        screen.preview.show_path(path, force=force)
+
+    def _chat_preview_path(self) -> str:
+        """Create uses cover; Add/Read/Export prefer the chat polyglot, else cover."""
+        mode = self.chat_action.get()
+        if mode == "Create":
+            return self.chat_cover.get()
+        return self.chat_file.get() or self.chat_cover.get()
+
+    def _chat_update_preview(self, *_args) -> None:
+        self._set_preview("Chat", self._chat_preview_path(), force=True)
+
     def _on_chat_mode(self, value: str) -> None:
-        # Prefer the most relevant preview source for the mode.
-        if value in ("Add", "Read", "Export"):
-            self._chat_preview_from_file(self.chat_file.get())
-        else:
-            self._chat_preview_from_cover(self.chat_cover.get())
+        self._chat_update_preview()
 
-    def _chat_preview_from_cover(self, path: str) -> None:
-        if self.chat_action.get() == "Create" or not self.chat_file.get():
-            self._chat_screen.preview.show_path(path)
-
-    def _chat_preview_from_file(self, path: str) -> None:
-        if self.chat_action.get() != "Create":
-            self._chat_screen.preview.show_path(path)
-        elif path:
-            self._chat_screen.preview.show_path(path)
+    def _sync_active_preview(self, name: str) -> None:
+        """Re-push the active file into the shared preview when switching modules."""
+        if name == "Pack":
+            self._set_preview("Pack", self.pack_cover.get(), force=True)
+        elif name == "Extract":
+            self._set_preview("Extract", self.extract_input.get(), force=True)
+        elif name == "Detect":
+            self._set_preview("Detect", self.detect_target.get(), force=True)
+        elif name == "Chat":
+            self._chat_update_preview()
 
     # ── navigation / animation ──────────────────────────────────────────
     def _show(self, name: str) -> None:
@@ -972,6 +1021,7 @@ class PolyZipApp(ctk.CTk):
                     border_color=BG_SIDE,
                     text=f"  {key.upper()}",
                 )
+        self._sync_active_preview(name)
         self._flash_transition(name)
 
     def _flash_transition(self, name: str) -> None:
@@ -1016,6 +1066,7 @@ class PolyZipApp(ctk.CTk):
         path = filedialog.askopenfilename(title="Select cover file")
         if path:
             self.pack_cover.set(path)
+            self._set_preview("Pack", path, force=True)
             base, ext = os.path.splitext(path)
             if not self.pack_output.get():
                 self.pack_output.set(f"{base}_poly{ext}")
@@ -1051,6 +1102,7 @@ class PolyZipApp(ctk.CTk):
         path = filedialog.askopenfilename(title="Select polyglot file")
         if path:
             self.extract_input.set(path)
+            self._set_preview("Extract", path, force=True)
 
     def _browse_extract_dir(self) -> None:
         path = filedialog.askdirectory(title="Select output directory")
@@ -1061,6 +1113,7 @@ class PolyZipApp(ctk.CTk):
         path = filedialog.askopenfilename(title="Select file to analyze")
         if path:
             self.detect_target.set(path)
+            self._set_preview("Detect", path, force=True)
 
     def _browse_detect_folder(self) -> None:
         path = filedialog.askdirectory(title="Select folder to scan")
@@ -1071,11 +1124,13 @@ class PolyZipApp(ctk.CTk):
         path = filedialog.askopenfilename(title="Select cover file")
         if path:
             self.chat_cover.set(path)
+            self._chat_update_preview()
 
     def _browse_chat_file(self) -> None:
         path = filedialog.askopenfilename(title="Select chat polyglot")
         if path:
             self.chat_file.set(path)
+            self._chat_update_preview()
 
     def _browse_chat_output(self) -> None:
         path = filedialog.asksaveasfilename(title="Select output path")
@@ -1234,12 +1289,12 @@ class PolyZipApp(ctk.CTk):
         if not pending:
             return
         view, path = pending
-        screen = self._views.get(view)
-        if screen and path and os.path.isfile(path):
-            # Force reload so packed polyglot preview updates in place.
-            screen.preview._path = None
-            screen.preview.show_path(path)
-            screen.preview.flash_ok()
+        if path and os.path.isfile(path):
+            # Force reload so packed/chat polyglots reappear as the cover.
+            self._set_preview(view, path, force=True)
+            screen = self._views.get(view)
+            if screen:
+                screen.preview.flash_ok()
             self._append_log(f"> preview refreshed ← {os.path.basename(path)}")
 
     def _append_log(self, text: str) -> None:
