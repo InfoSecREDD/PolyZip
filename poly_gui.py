@@ -93,19 +93,113 @@ def _refresh_import_path() -> None:
         site.addsitedir(user_site)
 
 
+def _project_venv_dir() -> str:
+    return os.path.join(SCRIPT_DIR, ".poly_venv")
+
+
+def _project_venv_python() -> Optional[str]:
+    if platform.system() == "Windows":
+        candidate = os.path.join(_project_venv_dir(), "Scripts", "python.exe")
+    else:
+        candidate = os.path.join(_project_venv_dir(), "bin", "python")
+    return candidate if os.path.isfile(candidate) else None
+
+
+def _running_in_project_venv() -> bool:
+    return os.path.abspath(sys.prefix) == os.path.abspath(_project_venv_dir())
+
+
+def _reexec(python: str) -> None:
+    os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
+
+
+def _python_has_gui_packages(python: str) -> bool:
+    result = subprocess.run(
+        [python, "-c", "import customtkinter, PIL"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
+
+
+def _pip_install(python: str, packages: list[str], *, quiet: bool = False) -> bool:
+    result = subprocess.run(
+        [python, "-m", "pip", "install", *packages],
+        stdout=subprocess.DEVNULL if quiet else None,
+        stderr=subprocess.DEVNULL if quiet else None,
+    )
+    return result.returncode == 0
+
+
+def _ensure_project_venv() -> str:
+    existing = _project_venv_python()
+    if existing:
+        return existing
+    venv_dir = _project_venv_dir()
+    print(f"[*] Creating virtual environment in {venv_dir}", flush=True)
+    try:
+        subprocess.check_call([sys.executable, "-m", "venv", venv_dir])
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(
+            "[!] Could not create .poly_venv for the GUI dependencies.\n"
+            "    Create it and install the GUI requirements:\n"
+            "    python3 -m venv .poly_venv\n"
+            "    .poly_venv/bin/python -m pip install -r requirements-gui.txt\n"
+            f"    Details: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+    created = _project_venv_python()
+    if not created:
+        print("[!] Virtual environment was created, but its Python was not found.", file=sys.stderr)
+        raise SystemExit(1)
+    return created
+
+
+def _install_gui_packages_in_project_venv(packages: list[str]) -> None:
+    if _running_in_project_venv():
+        print(
+            "[!] Could not install GUI dependencies in .poly_venv.\n"
+            "    Run: .poly_venv/bin/python -m pip install -r requirements-gui.txt",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    print("[*] This Python cannot install packages into the system environment.", flush=True)
+    print("[*] Installing GUI dependencies in .poly_venv instead.", flush=True)
+    venv_python = _ensure_project_venv()
+    if not _pip_install(venv_python, packages):
+        print(
+            "[!] Could not install GUI dependencies in .poly_venv.\n"
+            "    Run: .poly_venv/bin/python -m pip install -r requirements-gui.txt",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+    _reexec(venv_python)
+
+
 def ensure_gui_deps() -> None:
     missing = _missing_gui_packages()
     if not missing:
         return
-    print(f"[*] Installing GUI dependencies: {', '.join(missing)}")
-    subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
+    venv_python = _project_venv_python()
+    if (
+        venv_python
+        and not _running_in_project_venv()
+        and _python_has_gui_packages(venv_python)
+    ):
+        _reexec(venv_python)
+    print(f"[*] Installing GUI dependencies: {', '.join(missing)}", flush=True)
+    if not _pip_install(sys.executable, missing, quiet=True):
+        # Homebrew and other PEP 668 Pythons refuse installs outside a virtualenv.
+        _install_gui_packages_in_project_venv(missing)
+        return
     _refresh_import_path()
     if not _missing_gui_packages():
         return
     # A fresh interpreter sees the new user site directory at startup.
     if os.environ.get("POLYZIP_GUI_REEXEC") != "1":
         os.environ["POLYZIP_GUI_REEXEC"] = "1"
-        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+        _reexec(sys.executable)
     print(
         "[!] GUI dependencies were installed but could not be imported.\n"
         "    Run: python3 -m pip install -r requirements-gui.txt",
