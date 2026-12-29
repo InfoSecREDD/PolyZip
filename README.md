@@ -71,7 +71,7 @@ pip install -r requirements-gui.txt
 python poly_gui.py
 ```
 
-On Linux, the system Tk bindings are also required (`python3-tk` on Debian/Ubuntu, `tk` on Fedora/Arch). macOS and Windows usually ship with Tk via the official Python installer. Homebrew Python on macOS often needs `brew install python-tk`. If the GUI packages are missing, the first launch installs them and then opens the window.
+On Linux, the system Tk bindings are also required (`python3-tk` on Debian/Ubuntu, `tk` on Fedora/Arch). macOS and Windows usually ship with Tk via the official Python installer. Homebrew Python on macOS often needs `brew install python-tk`. If the GUI packages are missing, the first launch installs them and then opens the window. When that Python cannot install packages into the system environment, the GUI installs them in `.poly_venv` and restarts with that interpreter.
 
 | Pack | Extract |
 |:----:|:-------:|
