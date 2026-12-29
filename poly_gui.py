@@ -8,16 +8,28 @@ subtle HUD animations, and dark-cyan neon accents. Wraps poly.py via CLI.
 
 from __future__ import annotations
 
+import importlib
 import os
 import platform
 import queue
 import re
+import site
 import subprocess
 import sys
 import threading
-import tkinter as tk
-from tkinter import filedialog, messagebox
 from typing import Callable, Optional
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox
+except ImportError as exc:
+    sys.stderr.write(
+        "PolyZip GUI requires Tkinter, and this Python build does not include it.\n"
+        "On macOS, install Tk support for that interpreter "
+        "(Homebrew: brew install python-tk) or use a Python that ships with Tk.\n"
+        f"Details: {exc}\n"
+    )
+    raise SystemExit(1) from exc
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 POLY_SCRIPT = os.path.join(SCRIPT_DIR, "poly.py")
@@ -52,17 +64,54 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
-def ensure_gui_deps() -> None:
+_GUI_PACKAGES = (("customtkinter", "customtkinter"), ("pillow", "PIL"))
+
+
+def _missing_gui_packages() -> list[str]:
     missing = []
-    for pkg, mod in (("customtkinter", "customtkinter"), ("pillow", "PIL")):
+    for pkg, mod in _GUI_PACKAGES:
         try:
-            __import__(mod)
+            importlib.import_module(mod)
         except ImportError:
             missing.append(pkg)
+    return missing
+
+
+def _refresh_import_path() -> None:
+    """Make a just-created user site-packages directory visible to this process.
+
+    Python adds the user site directory to sys.path only if it already exists
+    at startup. A first-run `pip install --user` can create that directory
+    after startup, so the current process still cannot import the new packages.
+    """
+    importlib.invalidate_caches()
+    try:
+        user_site = site.getusersitepackages()
+    except Exception:
+        return
+    if user_site and os.path.isdir(user_site):
+        site.addsitedir(user_site)
+
+
+def ensure_gui_deps() -> None:
+    missing = _missing_gui_packages()
     if not missing:
         return
     print(f"[*] Installing GUI dependencies: {', '.join(missing)}")
     subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
+    _refresh_import_path()
+    if not _missing_gui_packages():
+        return
+    # A fresh interpreter sees the new user site directory at startup.
+    if os.environ.get("POLYZIP_GUI_REEXEC") != "1":
+        os.environ["POLYZIP_GUI_REEXEC"] = "1"
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+    print(
+        "[!] GUI dependencies were installed but could not be imported.\n"
+        "    Run: python3 -m pip install -r requirements-gui.txt",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 
 
 ensure_gui_deps()
