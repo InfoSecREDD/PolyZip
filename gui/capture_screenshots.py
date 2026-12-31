@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 
@@ -14,24 +15,29 @@ sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
 import customtkinter as ctk  # noqa: E402
-from PIL import Image, ImageDraw, ImageFont, ImageGrab  # noqa: E402
+from PIL import Image, ImageDraw, ImageGrab  # noqa: E402
 
 from poly_gui import THEME_PATH, PolyZipApp, BG_MAIN  # noqa: E402
 
 
 def make_demo_cover(path: str) -> None:
-    im = Image.new("RGB", (720, 480), (5, 12, 18))
+    """Photographic-looking cover so README screenshots clearly show previews."""
+    im = Image.new("RGB", (720, 480), (18, 28, 48))
     d = ImageDraw.Draw(im)
-    # cyber grid
-    for x in range(0, 720, 24):
-        d.line((x, 0, x, 480), fill=(12, 32, 42))
-    for y in range(0, 480, 24):
-        d.line((0, y, 720, y), fill=(12, 32, 42))
-    d.rectangle((36, 36, 684, 444), outline=(6, 182, 212), width=3)
-    d.rectangle((48, 48, 672, 432), outline=(14, 116, 144), width=1)
-    d.text((70, 160), "POLYZIP", fill=(103, 232, 249))
-    d.text((70, 210), "cover signal // demo", fill=(126, 163, 175))
-    d.text((70, 280), "HIDE ANYTHING IN PLAIN SIGHT", fill=(34, 211, 238))
+    # sky gradient
+    for y in range(480):
+        t = y / 479
+        r = int(18 + (40 - 18) * t)
+        g = int(40 + (90 - 40) * t)
+        b = int(70 + (120 - 70) * t)
+        d.line((0, y, 720, y), fill=(r, g, b))
+    # sun
+    d.ellipse((480, 60, 620, 200), fill=(255, 180, 70))
+    # hills
+    d.polygon([(0, 480), (0, 320), (180, 260), (360, 340), (520, 280), (720, 360), (720, 480)], fill=(20, 90, 80))
+    d.polygon([(0, 480), (0, 380), (220, 330), (400, 400), (600, 350), (720, 410), (720, 480)], fill=(12, 60, 55))
+    d.rectangle((24, 24, 696, 456), outline=(6, 182, 212), width=3)
+    d.text((40, 40), "POLYZIP COVER", fill=(230, 250, 255))
     im.save(path)
 
 
@@ -61,57 +67,54 @@ def main() -> None:
 
     demo_cover = os.path.join(OUT_DIR, "demo_cover.png")
     make_demo_cover(demo_cover)
+    poly = os.path.join(OUT_DIR, "demo_poly.png")
+    subprocess.run(
+        [sys.executable, "poly.py", "pack", demo_cover, "README.md", poly],
+        check=False,
+        capture_output=True,
+    )
 
     app = PolyZipApp()
     app.geometry("1200x820+20+20")
     app.configure(fg_color=BG_MAIN)
     app.update()
-    time.sleep(0.8)  # let boot glitch + backdrop tick
+    time.sleep(0.8)
 
-    # Seed pack state
+    # Seed every screen with a real cover so previews are visible and identical.
     app.pack_cover.set(demo_cover)
-    app.pack_output.set(os.path.join(OUT_DIR, "demo_poly.png"))
+    app.pack_output.set(poly)
     app._payload_files = [os.path.join(ROOT, "README.md"), os.path.join(ROOT, "LICENSE")]
     app._refresh_payload_list()
-    app._views["Pack"].preview.show_path(demo_cover)
-    app._append_log("> demo cover locked — preview online")
+    app._set_preview("Pack", demo_cover, force=True)
 
-    shots = [
+    app.extract_input.set(poly)
+    app.extract_output.set(os.path.join(OUT_DIR, "extracted"))
+    app._set_preview("Extract", poly, force=True)
+
+    app.detect_target.set(poly)
+    app.detect_folder.set(OUT_DIR)
+    app._set_preview("Detect", poly, force=True)
+
+    app.chat_cover.set(demo_cover)
+    app.chat_output.set(os.path.join(OUT_DIR, "chat_poly.png"))
+    app.chat_title.delete(0, "end")
+    app.chat_title.insert(0, "Secure Notes")
+    app._set_preview("Chat", demo_cover, force=True)
+
+    app._append_log("> demo covers locked — previews online on all modules")
+
+    for view, filename in (
         ("Pack", "gui-pack.png"),
         ("Extract", "gui-extract.png"),
         ("Detect", "gui-detect.png"),
         ("Chat", "gui-chat.png"),
-    ]
-    for view, filename in shots:
+    ):
         app._show(view)
-        if view == "Extract":
-            # Pack a real polyglot so extract preview shows a valid cover.
-            import subprocess
-
-            poly = os.path.join(OUT_DIR, "demo_poly.png")
-            if not os.path.isfile(poly) or os.path.getsize(poly) < 1000:
-                subprocess.run(
-                    [sys.executable, "poly.py", "pack", demo_cover, "README.md", poly],
-                    check=False,
-                    capture_output=True,
-                )
-            app.extract_input.set(poly)
-            app.extract_output.set(os.path.join(OUT_DIR, "extracted"))
-            app._views["Extract"].preview.show_path(poly)
-            app._append_log("> polyglot preview armed")
-        elif view == "Detect":
-            poly = os.path.join(OUT_DIR, "demo_poly.png")
-            app.detect_target.set(poly)
-            app.detect_folder.set(OUT_DIR)
-            app._views["Detect"].preview.show_path(poly)
-        elif view == "Chat":
-            app.chat_cover.set(demo_cover)
-            app.chat_output.set(os.path.join(OUT_DIR, "chat_poly.png"))
-            app.chat_title.delete(0, "end")
-            app.chat_title.insert(0, "Secure Notes")
-            app._views["Chat"].preview.show_path(demo_cover)
         app.update()
-        time.sleep(0.35)
+        time.sleep(0.4)
+        # Assert preview actually loaded before capture
+        prev = app._views[view].preview
+        assert prev._has_image, f"{view} preview missing image for {prev._path}"
         grab_window(app, os.path.join(OUT_DIR, filename))
 
     app.destroy()
